@@ -1,5 +1,6 @@
 package com.example.WebSideProject.service;
 
+import com.example.WebSideProject.dto.HourlyWeatherDto;
 import com.example.WebSideProject.dto.WeatherDto;
 import com.example.WebSideProject.Enum.WeatherPeriod;
 import java.time.LocalDateTime;
@@ -20,6 +21,7 @@ import java.io.ByteArrayInputStream;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Properties;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -49,9 +51,9 @@ class MailServiceTest {
         ReflectionTestUtils.setField(user, "unsubscribeToken", "preview-only");
         WeatherDto weather = WeatherDto.builder().date("20261024").time("0900").sky("1").pty("0").tmp("15").pop("10").build();
 
-        service.sendWeatherMail(user, weather);
+        service.sendWeatherMail(user, new WeatherService.MailEdition(weather, null));
 
-        verify(weatherService).getHourlyWeather(61, 125, "강남역", 1);
+        verifyNoInteractions(weatherService);
         verify(sender).send(message);
         verify(histories).recordSuccess(user, weather);
         message.saveChanges();
@@ -78,7 +80,51 @@ class MailServiceTest {
     }
 
     @Test
-    void stillBuildsTheLetterWhenTheHourlyProviderFails() {
+    void sendsTheSameSnowReadingAsTheAlertSubjectEvenIfTheCacheHasSinceChanged() throws Exception {
+        var sender = mock(JavaMailSender.class);
+        var message = new MimeMessage(Session.getInstance(new Properties()));
+        when(sender.createMimeMessage()).thenReturn(message);
+        var source = mock(WeatherService.class);
+        var history = mock(WeatherMailHistoryService.class);
+        var gate = mock(MailDispatchGate.class);
+        var engine = new SpringTemplateEngine();
+        var resolver = new ClassLoaderTemplateResolver();
+        resolver.setPrefix("templates/");
+        resolver.setSuffix(".html");
+        resolver.setCharacterEncoding("UTF-8");
+        engine.setTemplateResolver(resolver);
+        var service = new MailService(sender, engine, history, source, gate);
+        ReflectionTestUtils.setField(service, "clock", Clock.fixed(Instant.parse("2026-10-23T08:15:00Z"), ZoneOffset.UTC));
+        ReflectionTestUtils.setField(service, "appBaseUrl", "https://weather.coders.kr");
+        var user = User.builder().email("preview@example.test").name("테스트").locationName("강남역").nx(61).ny(125).build();
+        ReflectionTestUtils.setField(user, "unsubscribeToken", "preview-only");
+        var selected = WeatherDto.builder().date("20261023").time("1800").sky("4").pty("3")
+                .tmp("-5").pop("75").wsd("9").build();
+        var snapshot = new HourlyWeatherDto("강남역", "2026-10-23", "", "", null, null, 75,
+                List.of(new HourlyWeatherDto.Hour("18:00", -5, 75, "눈", 80, 9.0, "흐림")), null);
+        var corrected = new HourlyWeatherDto("강남역", "2026-10-23", "", "", null, null, 0,
+                List.of(new HourlyWeatherDto.Hour("18:00", 1, 0, "없음", 50, 1.0, "맑음")), null);
+        when(source.getHourlyWeather(61, 125, "강남역", 0)).thenReturn(corrected);
+        String key = "20261023:EVENING:비·눈 대비";
+        when(gate.claim(user, MailDispatchGate.Slot.alert(key))).thenReturn(true);
+
+        service.sendSmartAlertMail(user, new WeatherService.MailEdition(selected, snapshot), "18시 비·눈 대비", key);
+
+        verifyNoInteractions(source);
+        verify(gate).claim(user, MailDispatchGate.Slot.alert(key));
+        verify(sender).send(message);
+        verify(history).recordSuccess(user, selected);
+        message.saveChanges();
+        assertThat(message.getSubject()).contains("18시 비·눈 대비");
+        for (String type : List.of("text/plain", "text/html")) {
+            String body = (String) findPart(message, type).getContent();
+            assertThat(body.contains("흐림 · 눈") && body.contains("방수 겉옷")
+                    && body.contains("강수 75%") && !body.contains("맑음")).as(type).isTrue();
+        }
+    }
+
+    @Test
+    void stillBuildsTheAdminLetterWhenTheHourlyProviderFails() {
         JavaMailSender sender = mock(JavaMailSender.class);
         when(sender.createMimeMessage()).thenReturn(new MimeMessage(Session.getInstance(new Properties())));
         WeatherService weatherService = mock(WeatherService.class);
@@ -94,10 +140,11 @@ class MailServiceTest {
         User user = User.builder().email("preview@example.com").name("미리보기").locationName("강남역").nx(61).ny(125).build();
         WeatherDto weather = WeatherDto.builder().date("20261023").time("1500").tmp("15").build();
 
-        service.sendWeatherMail(user, weather);
+        service.sendAdminPreview(user, weather);
 
+        verify(weatherService).getHourlyWeather(61, 125, "강남역", 0);
         verify(sender).send(any(MimeMessage.class));
-        verify(histories).recordSuccess(user, weather);
+        verifyNoInteractions(histories);
     }
 
     @Test
@@ -131,13 +178,14 @@ class MailServiceTest {
         var point = WeatherDto.builder().date("20261023").time("0900").tmp("5").build();
         var service = new MailService(sender, engine, histories, source, gate);
         ReflectionTestUtils.setField(service, "clock", Clock.fixed(Instant.parse("2026-10-23T00:01:00Z"), ZoneOffset.UTC));
-        when(source.getDeliveryWeather(user, period)).thenThrow(new IllegalStateException()).thenReturn(point);
+        when(source.getDeliveryWeather(user, period)).thenThrow(new IllegalStateException()).thenReturn(new WeatherService.MailEdition(point, null));
         when(gate.claim(user, MailDispatchGate.Slot.scheduled(period, due))).thenReturn(true, false);
         service.sendScheduledMail(user, period, due).join();
         verifyNoInteractions(histories, gate);
         service.sendScheduledMail(user, period, due).join();
         service.sendScheduledMail(user, period, due).join();
         verify(sender, times(1)).send(any(MimeMessage.class));
+        verify(source, never()).getHourlyWeather(anyInt(), anyInt(), any(), anyInt());
         verify(histories).recordUnknown(eq(user), eq(point), any(org.springframework.mail.MailSendException.class));
         verifyNoMoreInteractions(histories);
     }

@@ -241,12 +241,29 @@ public class WeatherService {
         return getWeather(nx, ny, period, locationName, forecastBase.date(), forecastBase.time(), targetDate);
     }
 
-    public WeatherDto getDeliveryWeather(User user, WeatherPeriod period) {
-        MailForecast selection = mailForecast(user.getNx(), user.getNy(), user.getLocationName(), 0, period);
-        return selection.forecast().toBuilder().periodLabel(period == null ? "첫 브리핑" : period.getLabel()).build();
+    /** The decision, mail body and history must describe the same forecast read. */
+    public record MailEdition(WeatherDto forecast, HourlyWeatherDto hourly) {}
+
+    public MailEdition getDeliveryWeather(User user, WeatherPeriod period) {
+        String name = user.getLocationName();
+        MailForecast selection = mailForecast(user.getNx(), user.getNy(), name, 0, period);
+        WeatherDto point = selection.forecast().toBuilder()
+                .periodLabel(period == null ? "첫 브리핑" : period.getLabel()).build();
+        return new MailEdition(point, mailHours(selection.source(), name, selection.date()));
     }
 
-    public record AlertWindow(List<WeatherDto> points, String warnings) {}
+    public record AlertWindow(List<WeatherDto> points, String warnings, HourlyWeatherDto hourly) {}
+
+    private HourlyWeatherDto mailHours(ForecastPayload payload, String name, LocalDate date) {
+        if (payload == null) return null;
+        try {
+            return hourlyFor(payload, name, date);
+        } catch (IllegalStateException unavailable) {
+            // In particular, the last issuance can lack hours for this date.
+            // An independently confirmed warning is still useful by itself.
+            return null;
+        }
+    }
 
     /** Scheduled checks run at :15 from 07:15 through 21:15 KST. Inspect each intervening
      * forecast hour and the entire warning interval, independent of the regular letter's period. */
@@ -284,7 +301,7 @@ public class WeatherService {
                     .periodLabel(period.getLabel()).dataSourceName(KMA_SOURCE_NAME).dataSourceUrl(KMA_SOURCE_URL).build();
             upcoming.add(context(unavailable, safety, air.join(), start, end));
         }
-        return new AlertWindow(List.copyOf(upcoming), warnings);
+        return new AlertWindow(List.copyOf(upcoming), warnings, mailHours(payload, name, date));
     }
 
     public WeatherMailBriefingDto previewMail(

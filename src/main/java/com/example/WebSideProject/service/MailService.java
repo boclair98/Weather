@@ -41,20 +41,29 @@ public class MailService {
     private Clock clock = Clock.systemUTC();
 
     @Async
-    public void sendWeatherMail(User user, WeatherDto weather) {
-        sendWeatherMailInternal(user, weather, null, MailDispatchGate.Slot.welcome());
+    public void sendWeatherMail(User user, WeatherService.MailEdition edition) {
+        sendWeatherMailInternal(user, edition, null, MailDispatchGate.Slot.welcome());
     }
 
     /** For the administrator's single test recipient only. Creates no subscription. */
     @Async
     public void sendAdminPreview(User recipient, WeatherDto weather) {
         if (recipient.getId() != null) throw new IllegalArgumentException("테스트 전용 수신자가 필요합니다.");
-        sendWeatherMailInternal(recipient, weather, "[날씨한편] 테스트 메일", null);
+        HourlyWeatherDto hourly = null;
+        try {
+            int dayOffset = WeatherMailBriefingDto.hourlyDayOffset(weather, clock);
+            if (dayOffset >= 0) {
+                hourly = weatherService.getHourlyWeather(recipient.getNx(), recipient.getNy(), recipient.getLocationName(), dayOffset);
+            }
+        } catch (RuntimeException unavailable) {
+            log.warn("관리자 미리보기에서 시간별 자료를 확인할 수 없습니다.");
+        }
+        sendWeatherMailInternal(recipient, new WeatherService.MailEdition(weather, hourly), "[날씨한편] 테스트 메일", null);
     }
 
     @Async
-    public void sendSmartAlertMail(User user, WeatherDto weather, String alertSummary, String fingerprint) {
-        sendWeatherMailInternal(user, weather, "[날씨 주의] " + alertSummary, MailDispatchGate.Slot.alert(fingerprint));
+    public void sendSmartAlertMail(User user, WeatherService.MailEdition edition, String alertSummary, String fingerprint) {
+        sendWeatherMailInternal(user, edition, "[날씨 주의] " + alertSummary, MailDispatchGate.Slot.alert(fingerprint));
     }
 
     @Async
@@ -64,14 +73,14 @@ public class MailService {
             dispatchGate.closeExpired(user, slot);
             return CompletableFuture.completedFuture(null);
         }
-        WeatherDto point;
+        WeatherService.MailEdition edition;
         try {
-            point = weatherService.getDeliveryWeather(user, period);
+            edition = weatherService.getDeliveryWeather(user, period);
         } catch (RuntimeException failure) {
             preparationFailed(user, null, slot, failure);
             return CompletableFuture.completedFuture(null);
         }
-        sendWeatherMailInternal(user, point, null, slot);
+        sendWeatherMailInternal(user, edition, null, slot);
         return CompletableFuture.completedFuture(null);
     }
 
@@ -96,7 +105,8 @@ public class MailService {
         }
     }
 
-    private void sendWeatherMailInternal(User user, WeatherDto weather, String subject, MailDispatchGate.Slot slot) {
+    private void sendWeatherMailInternal(User user, WeatherService.MailEdition edition, String subject, MailDispatchGate.Slot slot) {
+        WeatherDto weather = edition.forecast();
         MimeMessage message;
         try {
             if (slot != null && (user.getUnsubscribeToken() == null || user.getUnsubscribeToken().isBlank())) {
@@ -110,21 +120,12 @@ public class MailService {
                     user.getTemperatureSensitivity(),
                     user.getActivityType()
             );
-            HourlyWeatherDto hourlyWeather = null;
-            try {
-                int dayOffset = WeatherMailBriefingDto.hourlyDayOffset(styledWeather, clock);
-                if (dayOffset >= 0) {
-                    hourlyWeather = weatherService.getHourlyWeather(user.getNx(), user.getNy(), user.getLocationName(), dayOffset);
-                }
-            } catch (Exception e) {
-                log.warn("시간별 예보를 메일에 포함하지 못했습니다. 기존 브리핑만 발송합니다: userId={}", user.getId());
-            }
 
             message = mailSender.createMimeMessage();
             MimeMessageHelper helper = new MimeMessageHelper(message, true, "UTF-8");
 
             helper.setTo(user.getEmail());
-            WeatherMailBriefingDto briefing = WeatherMailBriefingDto.from(styledWeather, hourlyWeather, clock);
+            WeatherMailBriefingDto briefing = WeatherMailBriefingDto.from(styledWeather, edition.hourly(), clock);
             helper.setSubject(subject == null
                     ? "[날씨한편] " + valueOrDash(user.getLocationName()) + " · " + briefing.dateLabel()
                     : subject + " · " + valueOrDash(user.getLocationName()));

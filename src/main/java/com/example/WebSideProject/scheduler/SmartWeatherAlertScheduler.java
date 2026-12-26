@@ -71,7 +71,7 @@ public class SmartWeatherAlertScheduler {
             String fingerprint = selected.getDate() + ":" + period.name() + ":" + String.join("-", alerts.keySet());
             if (fingerprint.length() > 160) fingerprint = fingerprint.substring(0, 160);
             if (!user.hasReceivedSmartAlert(fingerprint)) {
-                mailService.sendSmartAlertMail(user, selected, label, fingerprint);
+                mailService.sendSmartAlertMail(user, new WeatherService.MailEdition(selected, window.hourly()), label, fingerprint);
             }
         } catch (Exception failure) {
             log.warn("위험 알림 준비 실패 ({})", failure.getClass().getSimpleName());

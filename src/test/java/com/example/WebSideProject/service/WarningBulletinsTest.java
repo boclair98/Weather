@@ -221,6 +221,84 @@ class WarningBulletinsTest {
         assertThat(report.alerts().get(0).effectiveAt()).isNull();
     }
 
+    @Test
+    void overlappingNationalReportsPreserveTheOriginalDistrictChangesInEitherOrder() {
+        var cold = row("202612251100", "202612252100", "o 한파주의보 : 경기도(과천, 시흥), 서울")
+                .put("tmSeq", 229).put("t1", "강풍주의보·한파주의보 발표")
+                .put("t2", "(1) 강풍주의보 발표 : 충청남도(당진)\\n(7) 한파주의보 발표 : 경기도(과천, 시흥), 서울")
+                .put("t3", "(1) 강풍주의보 발표 : 2026년 12월 25일 11시 00분\\n(7) 한파주의보 발표 : 2026년 12월 25일 21시 00분");
+        var snow = row("202612252100", "202612252100", "o 한파주의보 : 경기도(과천, 시흥), 서울\no 대설주의보 : 제주도")
+                .put("tmSeq", 250).put("t2", "(1) 대설주의보 발표 : 제주도").put("t3", "(1) 2026년 12월 25일 21시 00분");
+        var latest = row("202612261100", "202612261100", "o 한파주의보 : 경기도(과천), 서울(서울동남권 제외)");
+        for (var value : List.of(report("서울 종로구", latest, cold, snow), report("경기 과천시", snow, cold, latest))) {
+            assertThat(value.status()).isEqualTo("ACTIVE");
+            assertThat(value.bulletinAt()).isEqualTo("2026-12-26T11:00+09:00");
+            assertThat(value.alerts()).singleElement().satisfies(alert -> {
+                assertThat(alert.announcedAt()).isEqualTo("2026-12-25T11:00+09:00");
+                assertThat(alert.effectiveAt()).isEqualTo("2026-12-25T21:00+09:00");
+            });
+        }
+        assertThat(report("서울 송파구", latest, cold, snow).status()).isEqualTo("NONE");
+        assertThat(report("제주 제주시", cold, snow).alerts().get(0).announcedAt()).isEqualTo("2026-12-25T21:00+09:00");
+    }
+
+    @Test
+    void aReplacementIsMatchedToItsOwnChangeEvenWhenAnotherSectionNamesTheSameDistrict() {
+        var replaced = row("202612261100", "202612261700", "o 한파주의보 : 경기(군포), 서울")
+                .put("t1", "강풍주의보 발표·한파주의보 변경")
+                .put("t2", "(1) 강풍주의보 발표 : 인천, 서울\n(2) 한파주의보 변경 : 경기(군포), 서울")
+                .put("t3", "(1) 2026년 12월 26일 12시 00분\n(2) 2026년 12월 26일 17시 00분");
+        for (String area : List.of("서울 종로구", "경기 군포시")) {
+            assertThat(report(area, replaced).alerts().get(0).effectiveAt()).isEqualTo("2026-12-26T17:00+09:00");
+        }
+    }
+
+    @Test
+    void supersededChangesDoNotCrossAWithdrawalAtTheSameReference() {
+        var cold = row("202612251100", "202612252100", "o 한파주의보 : 서울")
+                .put("t1", "한파주의보 발표").put("t2", "서울").put("t3", "202612252100");
+        var cancellation = row("202612251700", "202612252100", "없음")
+                .put("t2", "한파주의보 취소 : 서울");
+        var reissued = row("202612252000", "202612252100", "o 한파주의보 : 서울");
+        assertThat(report("서울 종로구", cancellation, cold).status()).isEqualTo("NONE");
+        assertThat(report("서울 종로구", cancellation, cold, reissued).alerts().get(0).announcedAt()).isNull();
+    }
+
+    @Test
+    void aMorningNoticeDoesNotBreakTheContinuityOfAnEveningWarningIssuedLater() {
+        var early = row("202612251100", "202612252100", "o 한파주의보 : 서울");
+        var local = row("202612252030", "202612252030", "o 대설주의보 : 전남광주통합시(함평)")
+                .put("t2", "(1) 대설주의보 발표 : 전남광주통합시(함평)").put("t3", "(1) 202612252030");
+        var other = row("202612252100", "202612252100", "o 대설주의보 : 전남광주통합시(함평, 담양)\no 한파주의보 : 서울")
+                .put("t2", "(1) 대설주의보 발표 : 전남광주통합시(담양)").put("t3", "(1) 202612252100");
+        var hour = LocalDateTime.parse("2026-12-25T21:00");
+        for (var at : List.of(hour.minusMinutes(1), hour, hour.plusMinutes(1))) {
+            var found = at.isBefore(hour) ? reportAt(at, "전남 함평군", early, local)
+                    : reportAt(at, "전남 함평군", early, local, other);
+            assertThat(found.status()).as(at.toString()).isEqualTo("ACTIVE");
+            assertThat(found.alerts().get(0).effectiveAt()).as(at.toString()).isEqualTo("2026-12-25T20:30+09:00");
+        }
+    }
+
+    @Test
+    void aNewGradeSupersedesTheEarlierNoticeOnlyForTheAffectedDistrict() {
+        for (String before : List.of("강풍경보", "강풍주의보")) {
+            String after = before.equals("강풍경보") ? "강풍주의보" : "강풍경보";
+            var early = row("202612251100", "202612252100", "o " + before + " : 대전, 서울\no 한파주의보 : 인천")
+                    .put("t2", "(1) " + before + " 발표 : 대전, 서울\n(2) 한파주의보 발표 : 인천")
+                    .put("t3", "(1) 202612251100\n(2) 202612252100");
+            var upgrade = row("202612251400", "202612251400", "o " + after + " : 대전\no " + before + " : 서울")
+                    .put("t2", "(1) " + after + " 변경 : 대전").put("t3", "(1) 202612251400");
+            for (var at : List.of("2026-12-25T20:59","2026-12-25T21:00")) {
+                var now = LocalDateTime.parse(at);
+                var report = reportAt(now, "대전 중구", early, upgrade);
+                assertThat(report.alerts()).as(before + " " + at).extracting(WarningReport.Alert::title).containsExactly(after);
+                assertThat(reportAt(now, "서울 중구", upgrade, early).alerts()).extracting(WarningReport.Alert::title)
+                        .containsExactly(before);
+            }
+        }
+    }
+
     private static JSONObject row(String issued, String reference, String text) {
         return new JSONObject().put("tmFc", issued).put("t5", reference).put("t6", text);
     }

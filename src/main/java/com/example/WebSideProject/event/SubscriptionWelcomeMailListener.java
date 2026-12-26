@@ -1,6 +1,5 @@
 package com.example.WebSideProject.event;
 
-import com.example.WebSideProject.dto.WeatherDto;
 import com.example.WebSideProject.entity.User;
 import com.example.WebSideProject.service.MailService;
 import com.example.WebSideProject.service.WeatherService;
@@ -24,8 +23,8 @@ public class SubscriptionWelcomeMailListener {
     public void sendWelcomeWeatherMail(SubscriptionWelcomeMailRequested event) {
         User user = event.user();
         try {
-            WeatherDto weather = weatherService.getDeliveryWeather(user, null);
-            mailService.sendWeatherMail(user, weather);
+            var edition = weatherService.getDeliveryWeather(user, null);
+            mailService.sendWeatherMail(user, edition);
         } catch (Exception e) {
             log.warn("첫 브리핑 준비 실패 ({})", e.getClass().getSimpleName());
         }

@@ -13,6 +13,7 @@ function allowed(url) {
     if (url.origin === 'https://cdn.jsdelivr.net') return true;
     if (url.origin !== origin) return false;
     return url.pathname === '/' || publicApis.test(url.pathname) ||
+        (live && url.pathname === '/__coders/support-badge.v1.css') ||
         /^\/(?:weather[\w.-]*|favicon\.svg|manifest\.webmanifest|offline\.html|service-worker[\w.-]*)$/.test(url.pathname);
 }
 
@@ -103,6 +104,18 @@ async function run(browser, width) {
                 firstHour:document.querySelector('#hourlyTrack .hourly-item')?bottom('#hourlyTrack .hourly-item'):null};
         });
         await snap('forecast');
+        // A single normal status should leave clothing and supplies above the fixed menu.
+        // Multiple or unresolved alerts can legitimately need more vertical space.
+        const singleAlert = ['ACTIVE','SCHEDULED'].includes(warning)
+            && await page.locator('#warningBanner .warning-times').count() === 1;
+        if (width <= 430 && (warning === 'NONE' || singleAlert)) {
+            assert.ok(position.essentials <= position.viewport,
+                'Packing extends under the mobile bar '+JSON.stringify(position));
+        }
+        if (width >= 1440) {
+            const temperature = await page.locator('#hourlyTrack .hourly-item strong').first().boundingBox();
+            if (temperature) assert.ok(temperature.y + temperature.height <= position.viewport);
+        }
         if (await page.isEnabled('#nextPrecipitation')) {
             const time = (await read('#nextPrecipitation')).match(/\d{2}:\d{2}/)?.[0];
             await page.click('#nextPrecipitation');

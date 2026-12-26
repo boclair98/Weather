@@ -30,13 +30,14 @@ class SmartWeatherAlertSchedulerTest {
                 Clock.fixed(Instant.parse("2026-10-24T08:15:00Z"), ZoneOffset.UTC));
         var dry = WeatherDto.builder().date("20261024").time("1800").pty("0").tmp("15").pop("10").build();
         var wet = dry.toBuilder().time("1900").pty("3").build();
+        var snapshot = mock(com.example.WebSideProject.dto.HourlyWeatherDto.class);
         when(users.activePage(0, true)).thenReturn(List.of(user));
         when(users.activePage(27, true)).thenReturn(List.of());
         when(service.getAlertWindow(user, WeatherPeriod.EVENING))
-                .thenReturn(new WeatherService.AlertWindow(List.of(dry, wet), "-"));
+                .thenReturn(new WeatherService.AlertWindow(List.of(dry, wet), "-", snapshot));
         scheduler.sendSmartWeatherAlerts();
         String tag = "20261024:EVENING:비·눈 대비";
-        verify(mail).sendSmartAlertMail(user, wet, "19시 비·눈 대비", tag);
+        verify(mail).sendSmartAlertMail(user, new WeatherService.MailEdition(wet, snapshot), "19시 비·눈 대비", tag);
         user.markSmartAlertSent(tag);
         scheduler.sendSmartWeatherAlerts();
         user.markSmartAlertSent("previous");
@@ -44,9 +45,9 @@ class SmartWeatherAlertSchedulerTest {
         scheduler.sendSmartWeatherAlerts();
         verifyNoMoreInteractions(mail);
         when(service.getAlertWindow(user, WeatherPeriod.EVENING))
-                .thenReturn(new WeatherService.AlertWindow(List.of(dry, wet), "한파주의보"));
+                .thenReturn(new WeatherService.AlertWindow(List.of(dry, wet), "한파주의보", snapshot));
         scheduler.sendSmartWeatherAlerts();
-        verify(mail).sendSmartAlertMail(eq(user), argThat(w -> !w.hasWeatherWarning() && "1800".equals(w.getTime())),
+        verify(mail).sendSmartAlertMail(eq(user), eq(new WeatherService.MailEdition(dry, snapshot)),
                 eq("한파주의보"), eq("20261024:EVENING:한파주의보"));
         user.updateSmartAlerts(false, false, false, false, false);
         scheduler.sendSmartWeatherAlerts();

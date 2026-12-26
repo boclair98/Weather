@@ -144,7 +144,9 @@ class WeatherServiceTimezoneTest {
                 List.of("2026-10-24T14:59:59Z", "0900", "20261025"))) {
             var rest = new ForecastRestTemplate();
             var service = service(rest, sample.get(0));
-            var delivered = service.getDeliveryWeather(user, null);
+            var edition = service.getDeliveryWeather(user, null);
+            var delivered = edition.forecast();
+            assertThat(edition.hourly().forecastDate().replace("-", "")).isEqualTo(sample.get(2));
             var preview = service.previewMail(60, 127, "서울", 0, user.getTemperatureSensitivity(), user.getActivityType());
             assertThat(delivered.getTime()).isEqualTo(sample.get(1));
             assertThat(delivered.getDate()).isEqualTo(sample.get(2));
@@ -159,8 +161,8 @@ class WeatherServiceTimezoneTest {
         var rest = new ForecastRestTemplate();
         var user = com.example.WebSideProject.entity.User.builder().nx(60).ny(127).locationName("서울").build();
         var service = service(rest, "2026-10-24T00:01:00Z");
-        assertThat(service.getDeliveryWeather(user, WeatherPeriod.EVENING).getTime()).isEqualTo("2100");
-        assertThat(service.getDeliveryWeather(user, WeatherPeriod.MORNING).getTime()).isEqualTo("1200");
+        assertThat(service.getDeliveryWeather(user, WeatherPeriod.EVENING).forecast().getTime()).isEqualTo("2100");
+        assertThat(service.getDeliveryWeather(user, WeatherPeriod.MORNING).forecast().getTime()).isEqualTo("1200");
         rest.onlyDate = "20261024";
         var limited = service(rest, "2026-10-24T14:59:59Z");
         assertThatThrownBy(() -> limited.previewMail(60, 127, "서울", 1, null, null))
@@ -231,16 +233,18 @@ class WeatherServiceTimezoneTest {
         var window = service.getAlertWindow(user, WeatherPeriod.EVENING);
         assertThat(window.points()).extracting(p -> p.getTime()).containsExactly("1800","1900");
         assertThat(window.points().get(0).getPty()).isEqualTo("3");
+        assertThat(window.hourly().hours()).anyMatch(h -> h.time().equals("18:00") && h.precipitation().equals("눈"));
         assertThat(window.points().get(1).isRainRisk()).isFalse();
         assertThat(window.warnings()).isEqualTo("한파주의보");
         assertThat(window.points()).noneMatch(com.example.WebSideProject.dto.WeatherDto::hasWeatherWarning);
-        assertThat(service.getDeliveryWeather(user, WeatherPeriod.EVENING).getTime()).isEqualTo("2100");
+        assertThat(service.getDeliveryWeather(user, WeatherPeriod.EVENING).forecast().getTime()).isEqualTo("2100");
 
         rest.unavailable = true;
         var outage = service(rest, "2026-10-24T08:15:00Z");
         ReflectionTestUtils.setField(outage, "weatherSafetyService", safety);
         var remaining = outage.getAlertWindow(user, WeatherPeriod.EVENING);
         assertThat(remaining.warnings()).isEqualTo("한파주의보");
+        assertThat(remaining.hourly()).isNull();
         assertThat(remaining.points().get(0).getTmp()).isEqualTo("-");
     }
 

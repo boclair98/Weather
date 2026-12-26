@@ -30,6 +30,9 @@ final class WarningBulletins {
 
     private static final Pattern PART = Pattern.compile("\\((\\d+)\\)\\s*(.*?)(?=\\(\\d+\\)|$)", Pattern.DOTALL);
     private static final Pattern NONE = Pattern.compile("[oO○\\s]*(?:발효\\s*중인\\s*)?(?:기상)?(?:특보|해당사항)?\\s*없(?:음|습니다)[.]?");
+    private static final Comparator<Notice> NEWEST_FIRST = Comparator.comparing(Notice::announced)
+            .thenComparingInt(n -> n.row().optInt("tmSeq", 0)).reversed();
+
     private WarningBulletins() {}
 
     static WarningReport parse(String json, WeatherArea region, LocalDateTime now, String fetchedAt) {
@@ -39,8 +42,13 @@ final class WarningBulletins {
         if (header == null || !"00".equals(header.optString("resultCode"))) {
             return WarningReport.unavailable(region.label());
         }
-        JSONArray rows = response.getJSONObject("body").getJSONObject("items").getJSONArray("item");
-        NavigableMap<LocalDateTime, Bulletin> timeline = new TreeMap<>();
+        return fromRows(response.getJSONObject("body").getJSONObject("items").getJSONArray("item"),
+                region, now, fetchedAt);
+    }
+
+    // The provider snapshot is read-only. Each region builds its own timeline.
+    static WarningReport fromRows(JSONArray rows, WeatherArea region, LocalDateTime now, String fetchedAt) {
+        Map<LocalDateTime, List<Notice>> byReference = new TreeMap<>();
         for (int i = 0; i < rows.length(); i++) {
             JSONObject row = rows.getJSONObject(i);
             LocalDateTime announced = time(row.optString("tmFc"));
@@ -48,9 +56,16 @@ final class WarningBulletins {
             if (announced == null || reference == null || announced.isAfter(now)) {
                 return WarningReport.unavailable(region.label());
             }
-            Bulletin bulletin = new Bulletin(announced, reference, row, parseScope(row.optString("t6", ""), region));
-            timeline.merge(reference, bulletin, (a, b) -> a.announced().isAfter(b.announced()) ? a : b);
+            byReference.computeIfAbsent(reference, ignored -> new ArrayList<>())
+                    .add(new Notice(announced, row, parseScope(row.optString("t6", ""), region)));
         }
+        // The latest T6 controls the nationwide state. An earlier T2/T3 in the
+        // same T5 group can still be the only record of a local activation.
+        NavigableMap<LocalDateTime, Bulletin> timeline = new TreeMap<>();
+        byReference.forEach((reference, notices) -> {
+            notices.sort(NEWEST_FIRST);
+            timeline.put(reference, new Bulletin(reference, notices, notices.get(0).scope()));
+        });
         reconcileEarlyNotices(timeline, region);
         Bulletin current = timeline.values().stream().filter(b -> !b.reference().isAfter(now))
                 .max(Comparator.comparing(Bulletin::reference)).orElse(null);
@@ -134,22 +149,32 @@ final class WarningBulletins {
                 merged.put(title, candidate.getValue());
             }
             preceding = new Scope(complete, merged);
-            item.setValue(new Bulletin(next.announced(), next.reference(), next.row(), preceding));
+            item.setValue(new Bulletin(next.reference(), next.notices(), preceding));
         }
     }
 
     private static boolean withdraws(Bulletin bulletin, String title, WeatherArea region) {
-        JSONObject row = bulletin.row();
+        for (Notice notice : bulletin.notices()) {
+            if (notice.scope().areas().containsKey(title)) return false;
+            if (withdraws(notice, title, region)) return true;
+        }
+        return false;
+    }
+
+    private static boolean withdraws(Notice notice, String title, WeatherArea region) {
+        JSONObject row = notice.row();
         String heading = row.optString("t1").replaceAll("\\s+", "");
         String phenomenon = title.replaceFirst("(주의보|경보)$", "");
+        String otherGrade = phenomenon + (title.endsWith("주의보") ? "경보" : "주의보");
         for (String section : sections(row.optString("t2").replace("\\n", "\n")).values()) {
             String part = section.replaceAll("\\s+", "");
             String[] fields = part.split("[:：]", 2);
             String action = fields.length == 2 ? fields[0] : heading;
             boolean release = action.contains(title + "해제") || action.contains(title + "취소");
-            boolean replace = action.contains("대치") && action.contains(phenomenon)
-                    && !bulletin.scope().areas().containsKey(title)
-                    && bulletin.scope().areas().keySet().stream().anyMatch(name -> name.startsWith(phenomenon));
+            Area replacement = notice.scope().areas().get(otherGrade);
+            boolean replace = (action.contains("대치") || action.contains("변경"))
+                    && action.contains(phenomenon) && !notice.scope().areas().containsKey(title)
+                    && replacement != null && replacement.confirmed();
             if ((release || replace) && areas(fields[fields.length - 1]).stream()
                     .anyMatch(name -> region.matches(name) == WeatherArea.Match.YES)) return true;
         }
@@ -202,25 +227,44 @@ final class WarningBulletins {
     // Only a continuous series of confirmed snapshots can supply an earlier start time.
     private static Change findChange(NavigableMap<LocalDateTime, Bulletin> timeline, Bulletin snapshot,
                                      String title, WeatherArea region) {
+        List<Notice> continuous = new ArrayList<>();
         for (Bulletin value : timeline.headMap(snapshot.reference(), true).descendingMap().values()) {
             Area existing = value.scope().areas().get(title);
             if (existing == null || !existing.confirmed() || !value.scope().complete()) break;
-            JSONObject row = value.row();
-            String heading = row.optString("t1").replaceAll("\\s+", "");
-            String affected = row.optString("t2").replace("\\n", "\n");
-            for (var part : sections(affected).entrySet()) {
-                String change = part.getValue().replaceAll("\\s+", "");
-                int position = change.indexOf(title);
-                if (position < 0 && (!heading.contains(title) || heading.contains("해제") || heading.contains("취소"))) continue;
-                if (change.contains("해제") || change.contains("취소")) continue;
-                if (position >= 0) change = change.substring(position + title.length());
-                String area = change.replaceFirst("^(?:발표|발효|대치)?[:：]?", "");
-                if (areas(area).stream().noneMatch(a -> region.matches(a) == WeatherArea.Match.YES)) continue;
-                Map<String,String> times = sections(row.optString("t3"));
-                String raw = times.getOrDefault(part.getKey(), times.getOrDefault("", ""));
-                LocalDateTime start = effectiveTime(raw);
-                return new Change(value.announced(), start);
+            continuous.addAll(value.notices());
+        }
+        // A morning projection for 21:00 cannot retract a new 20:30 notice.
+        // Once the effective interval is known, read its revisions in issue order.
+        continuous.sort(NEWEST_FIRST);
+        for (Notice notice : continuous) {
+            Area original = notice.scope().areas().get(title);
+            if (original == null || !original.confirmed() || !notice.scope().complete()) return null;
+            Change change = localChange(notice, title, region);
+            if (change != null) return change;
+        }
+        return null;
+    }
+
+    private static Change localChange(Notice notice, String title, WeatherArea region) {
+        JSONObject row = notice.row();
+        String heading = row.optString("t1").replaceAll("\\s+", "");
+        String affected = row.optString("t2").replace("\\n", "\n").replace("\\r", "");
+        for (var part : sections(affected).entrySet()) {
+            String section = part.getValue().replaceAll("\\s+", "");
+            String[] fields = section.split("[:：]", 2);
+            // A multi-topic headline cannot identify an individual numbered action.
+            String action = fields.length == 2 ? fields[0] : heading;
+            if (!action.startsWith(title) || action.contains("해제") || action.contains("취소")) continue;
+            if (fields.length == 1 && !action.matches(Pattern.quote(title) + "(?:발표|발효|대치|변경|변경발표)?")) continue;
+            String area = fields[fields.length - 1];
+            if (areas(area).stream().noneMatch(a -> region.matches(a) == WeatherArea.Match.YES)) continue;
+            Map<String,String> times = sections(row.optString("t3").replace("\\n", "\n").replace("\\r", ""));
+            String raw = times.getOrDefault(part.getKey(), times.getOrDefault("", ""));
+            String timedAction = raw.split("[:：]", 2)[0].replaceAll("\\s+", "");
+            if (timedAction.matches(".*(?:경보|주의보|특보).*") && !timedAction.startsWith(title)) {
+                return new Change(notice.announced(), null);
             }
+            return new Change(notice.announced(), effectiveTime(raw));
         }
         return null;
     }
@@ -277,7 +321,10 @@ final class WarningBulletins {
         return time == null ? null : time.atOffset(ZoneOffset.ofHours(9)).toString();
     }
 
-    private record Bulletin(LocalDateTime announced, LocalDateTime reference, JSONObject row, Scope scope) {}
+    private record Notice(LocalDateTime announced, JSONObject row, Scope scope) {}
+    private record Bulletin(LocalDateTime reference, List<Notice> notices, Scope scope) {
+        LocalDateTime announced() { return notices.get(0).announced(); }
+    }
     private record Scope(boolean complete, Map<String,Area> areas) {}
     private record Change(LocalDateTime announced, LocalDateTime effective) {}
     private record Area(String text, boolean confirmed) {}

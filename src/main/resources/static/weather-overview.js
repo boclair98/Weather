@@ -4,6 +4,35 @@
     const get = id => document.getElementById(id);
     const set = (id, value) => { get(id).textContent = value; };
     const official = "https://www.weather.go.kr/w/special-report/overall.do";
+    function warningTimes(alert, report, formatTime) {
+        const times = document.createElement("span");
+        times.className = "warning-times";
+        const add = (label, at) => {
+            const stamp = document.createElement("span");
+            if (at && Number.isFinite(Date.parse(at))) {
+                const time = document.createElement("time");
+                const full = formatTime(at);
+                time.dateTime = at;
+                time.title = full + " (한국 시간)";
+                time.setAttribute("aria-label", full);
+                time.textContent = full.replace(/(\d+)월\s*(\d+)일\s*/, "$1/$2 ");
+                stamp.append(label + " ", time);
+            } else {
+                stamp.textContent = label + " 미확인";
+            }
+            times.append(stamp);
+        };
+        if (alert.announcedAt || alert.effectiveAt) {
+            add("발표", alert.announcedAt);
+            add("발효", alert.effectiveAt);
+        } else {
+            add("발표·발효", null);
+            if (report.bulletinAt) add("현황 발표", report.bulletinAt);
+        }
+        if (alert.endsAt) add("종료", alert.endsAt);
+        return times;
+    }
+
     function renderWarnings(report, formatTime, retry, dayOffset = 0) {
         const banner = get("warningBanner");
         banner.hidden = false;
@@ -30,29 +59,31 @@
                 : single ? (banner.dataset.status === "ACTIVE" ? " 발효 중" : " 발효 예정") : "";
             title.textContent = alert.title + suffix;
             const area = document.createElement("span");
-            area.textContent = alert.area || "구역 미확인";
-            const details = document.createElement("span");
-            details.className = "warning-times";
-            for (const [label, at] of [["발표", alert.announcedAt], ["발효", alert.effectiveAt], ["종료", alert.endsAt]]) {
-                if (!at && label === "종료") continue;
-                const stamp = document.createElement("span");
-                stamp.textContent = label + " " + formatTime(at);
-                details.append(stamp);
-            }
-            row.append(title, area, details);
+            // Only a confirmed match may replace a province-wide list with the chosen district.
+            area.textContent = (alert.confirmed && report.region) || alert.area || "구역 미확인";
+            row.append(title, area, warningTimes(alert, report, formatTime));
             copy.append(row);
         }
-        if (report?.referenceAt) {
-            const note = document.createElement("small");
+        if (report?.referenceAt || list.length) {
             const time = formatTime(report.referenceAt);
-            if (list.length === 0) note.textContent = [report.region, "현황 " + time].filter(Boolean).join(" · ");
+            const noAlerts = banner.dataset.status === "NONE" && !list.length;
             const meta = document.createElement("details");
             const summary = document.createElement("summary");
-            summary.textContent = "기준 시각";
-            meta.append(summary, [report.region, "특보 현황 " + time,
+            summary.textContent = noAlerts ? time + " 기준" : list.length ? "특보 구역·시각" : "기준 시각";
+            meta.append(summary);
+            for (const alert of list) {
+                const zone = document.createElement("div");
+                zone.textContent = alert.title + " 발표 구역 · " + (alert.area || "미확인");
+                meta.append(zone);
+            }
+            meta.append([report.region, "특보 현황 " + time,
                 report.bulletinAt && "통보문 발표 " + formatTime(report.bulletinAt),
                 "조회 " + formatTime(report.fetchedAt)].filter(Boolean).join(" · "));
-            if (note.textContent) copy.append(note);
+            if (!list.length && !noAlerts) {
+                const note = document.createElement("small");
+                note.textContent = [report.region, "현황 " + time].filter(Boolean).join(" · ");
+                copy.append(note);
+            }
             copy.append(meta);
         }
         const link = document.createElement("a");

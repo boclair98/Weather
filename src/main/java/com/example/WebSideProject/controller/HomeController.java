@@ -1,6 +1,7 @@
 package com.example.WebSideProject.controller;
 
 import com.example.WebSideProject.config.SecurityHeadersFilter;
+import com.example.WebSideProject.service.WeatherSafetyService;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Controller;
@@ -16,8 +17,11 @@ public class HomeController {
     private static final String LOGOUT_URL = "https://mcp.coders.kr/sso/logout";
 
     private final String appBaseUrl;
+    private final WeatherSafetyService safety;
 
-    public HomeController(@Value("${app.base-url:http://localhost:8080}") String appBaseUrl) {
+    public HomeController(@Value("${app.base-url:http://localhost:8080}") String appBaseUrl,
+                          WeatherSafetyService safety) {
+        this.safety = safety;
         this.appBaseUrl = appBaseUrl.replaceAll("/+$", "");
     }
 
@@ -27,6 +31,7 @@ public class HomeController {
             HttpServletRequest request,
             Model model
     ) {
+        if ("GET".equals(request.getMethod())) safety.prefetchBulletins();
         boolean signedIn = codersUserId != null && !codersUserId.isBlank();
         String returnUrl = appBaseUrl + "/";
         model.addAttribute("codersPlatform", true);

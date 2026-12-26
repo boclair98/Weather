@@ -23,6 +23,41 @@ class WeatherMailBriefingDtoTest {
         assertThat(briefing.hours()).extracting(WeatherMailBriefingDto.Hour::time)
                 .containsExactly("16:00", "17:00", "18:00", "19:00", "20:00", "21:00");
         assertThat(briefing.forecastTimeLabel()).isEqualTo("21:00 예보");
+        assertThat(briefing.headline()).contains("16:00~21:00", "15°C").doesNotContain("앞으로");
+    }
+
+    @Test
+    void distinguishesAnIncompleteSampleAndARegionalStationFromTheFullDayAndLocalMeasurements() {
+        var weather = WeatherDto.builder().date("20261023").time("2100").tmp("5")
+                .tmn("-2").tmx("15").pm10Value("10").pm10Grade("1")
+                .airQualityStationBasis("REGIONAL_REFERENCE").airQualityStation("시험동")
+                .airQualityObservedAt("2026-10-23T18:00:00+09:00").airQualityStatus("PARTIAL").build();
+        var hourly = hourly("2026-10-23", List.of(hour("19:00"),
+                new HourlyWeatherDto.Hour("20:00",null,10,"없음",60,2.4,"맑음"),
+                new HourlyWeatherDto.Hour("21:00",5,10,"없음",60,2.4,"맑음")));
+        var briefing = WeatherMailBriefingDto.from(weather, hourly, CLOCK);
+        assertThat(briefing.headline()).contains("19:00~21:00", "확인된 2개 시각", "5°C~15°C");
+        assertThat(briefing.temperatureSummary()).contains("최저 -2°", "최고 15°");
+        assertThat(briefing.airQualitySummary()).contains("시·도 참고 관측", "초미세 자료 없음");
+        assertThat(briefing.details()).anyMatch(detail -> detail.text().contains("시험동 측정소")
+                && detail.text().contains("같은 시·도"));
+    }
+
+    @Test
+    void keepsTheBulletinIssueDistinctFromTheIndividualActivationInTheEmail() {
+        String previous = "2026-10-22T11:00+09:00";
+        String start = "2026-10-22T21:00+09:00";
+        String latest = "2026-10-23T07:00+09:00";
+        var report = new WarningReport("ACTIVE", "서울 종로구", latest, latest, latest, List.of(
+                new WarningReport.Alert("한파주의보", "서울(서울동남권 제외)", true, previous, start, start, null),
+                new WarningReport.Alert("강풍주의보", "서울", true, null, null, latest, null)));
+        var weather = WeatherDto.builder().date("20261023").time("2100").tmp("-10")
+                .warningReport(report).build();
+        var letter = WeatherMailBriefingDto.from(weather, null, CLOCK);
+        assertThat(letter.details().get(0).text()).startsWith("서울 종로구 · 발표 10월 22일 11:00 KST · 발효 10월 22일 21:00 KST")
+                .contains("현황 기준 10월 23일 07:00", "발표 구역 서울(서울동남권 제외)");
+        assertThat(letter.details().get(1).text()).contains("발표·발효 미확인", "현황 발표 10월 23일 07:00")
+                .doesNotContain("발효 10월 23일");
     }
 
     @Test
@@ -38,10 +73,13 @@ class WeatherMailBriefingDtoTest {
     void preparesForLaterSnowWithoutDescribingTheFirstHourAsSnowy() {
         var clear = WeatherDto.builder().date("20261024").time("0900").tmp("3")
                 .pty("0").sky("1").pop("10").wsd("1").reh("40").build();
-        var forecast = hourly("2026-10-24", List.of(hour("09:00"),
+        var forecast = hourly("2026-10-24", List.of(
+                new HourlyWeatherDto.Hour("09:00", 3, 10, "없음", 40, 1.0, "맑음"),
                 new HourlyWeatherDto.Hour("18:00", 1, 30, "눈", 80, 2.5, "흐림")));
         var letter = WeatherMailBriefingDto.from(clear, forecast, CLOCK);
-        assertThat(letter.condition()).isEqualTo("맑음");
+        assertThat(letter.condition()).isEqualTo("맑음").isEqualTo(letter.hours().get(0).condition());
+        assertThat(letter.temperature()).isEqualTo("3°C");
+        assertThat(letter.hourlyNotice()).doesNotContain("달라");
         assertThat(letter.precipitationSummary()).contains("18:00 눈");
         assertThat(letter.hours().get(1).condition()).isEqualTo("흐림 · 눈");
         assertThat(letter.details()).anyMatch(d -> d.label().contains("옷차림")
@@ -75,6 +113,8 @@ class WeatherMailBriefingDtoTest {
         assertThat(briefing.temperature()).isEqualTo("자료 없음");
         assertThat(briefing.precipitationSummary()).isEqualTo("자료 없음");
         assertThat(briefing.condition()).isEqualTo("자료 없음");
+        assertThat(briefing.isHourlyDataAvailable()).isFalse();
+        assertThat(briefing.highlights()).noneMatch(detail -> detail.label().contains("옷차림"));
         assertThat(briefing.hours().get(0).temperature()).isEqualTo("자료 없음");
         assertThat(briefing.hours().get(0).precipitation()).isEqualTo("자료 없음");
         assertThat(briefing.plainText("강남역", "https://weather.coders.kr", "https://weather.coders.kr/stop"))
@@ -101,10 +141,28 @@ class WeatherMailBriefingDtoTest {
         assertThat(briefing.headline()).contains("15°C").doesNotContain("우산", "비나 눈");
         assertThat(briefing.precipitationSummary()).contains("10%").doesNotContain("90%");
         assertThat(briefing.forecastTimeLabel()).isEqualTo("09:00 예보");
+        assertThat(briefing.displayTimeLabel()).isEqualTo("지난 09:00 예보");
+        assertThat(briefing.plainText("강남역", "/", "/stop")).doesNotContain("우산", "방수 운동화", "방수 겉옷");
+        assertThat(briefing.highlights()).noneMatch(item -> item.highlight().contains("우산"));
 
         var withoutHourly = WeatherMailBriefingDto.from(morningRain, null, night);
         assertThat(withoutHourly.headline()).contains("지난 시각").doesNotContain("우산");
         assertThat(withoutHourly.precipitationSummary()).isEqualTo("90% · 선택 시각 기준");
+        assertThat(withoutHourly.highlights()).noneMatch(detail -> detail.label().contains("옷차림"));
+        assertThat(withoutHourly.plainText("강남역", "/", "/stop")).doesNotContain("우산", "방수 운동화");
+    }
+
+    @Test
+    void marksAPastForecastOnlyAfterItsKoreanMinute() {
+        var point = WeatherDto.builder().date("20261024").time("0000").tmp("-3").build();
+        Clock at = Clock.fixed(Instant.parse("2026-10-23T15:00:59Z"), ZoneOffset.UTC);
+        Clock later = Clock.offset(at, java.time.Duration.ofSeconds(1));
+        assertThat(WeatherMailBriefingDto.from(point, null, at).displayTimeLabel()).isEqualTo("00:00 예보");
+        var late = WeatherMailBriefingDto.from(point, null, later);
+        assertThat(late.displayTimeLabel()).isEqualTo("지난 00:00 예보");
+        assertThat(late.plainText("대전", "/", null)).contains("지난 00:00 예보");
+        assertThat(WeatherMailBriefingDto.from(point.toBuilder().time(null).build(), null, later).displayTimeLabel())
+                .isEqualTo("예보 시각 확인 필요");
     }
 
     @Test
@@ -169,11 +227,41 @@ class WeatherMailBriefingDtoTest {
                         new ForecastProvenanceDto("기상청", "", issue, null, 0, "", "", 100, false, "")), CLOCK);
         var different = letter.apply("2026-10-23T05:00:00+09:00");
         assertThat(different.hours()).isEmpty();
-        assertThat(different.hourlyNotice()).contains("발표 시각이 바뀌어");
+        assertThat(different.hourlyNotice()).contains("발표 시각이 바뀌었거나");
         assertThat(different.precipitationSummary()).contains("10%").doesNotContain("80%");
         assertThat(letter.apply("2026-10-22T17:00:00Z").hours()).hasSize(1);
         assertThat(letter.apply("2026-10-23T02:00+09:00").hours()).hasSize(1);
         assertThat(letter.apply("2026-10-23T02:00:00+09:00").hours()).hasSize(1);
+    }
+
+    @Test
+    void editsTheSameHourOnlyOnceIncludingSnowGearAndPreservesTheOriginalForecast() {
+        var forecast = WeatherDto.builder().date("20261024").time("1800").sky("1").pty("0").tmp("17")
+                .pop("10").reh("50").wsd("1.0").forecastIssuedAt("2026-10-23T11:00+09:00").build();
+        var snow = new HourlyWeatherDto.Hour("18:00", -8, 70, "눈", 80, 9.0, "흐림");
+        var source = new ForecastProvenanceDto("기상청", "", "2026-10-23T02:00:00Z", null, 0, "", "", 100, false, "");
+        var hourly = new HourlyWeatherDto("대전", "2026-10-24", "", "", -8, 17, 70, List.of(snow), source);
+        var letter = WeatherMailBriefingDto.from(forecast, hourly, CLOCK);
+        assertThat(letter.condition()).isEqualTo("흐림 · 눈").isEqualTo(letter.hours().get(0).condition());
+        assertThat(letter.temperature()).isEqualTo("-8°C").isEqualTo(letter.hours().get(0).temperature());
+        assertThat(letter.plainText("대전", "/", "/stop")).contains("두꺼운 패딩", "방수 겉옷", "방수화", "시간별 예보를 기준")
+                .doesNotContain("17°C", "맑음", "가벼운 재킷");
+        assertThat(forecast.getTmp()).isEqualTo("17");
+        assertThat(forecast.getCondition()).isEqualTo("맑음");
+    }
+
+    @Test
+    void cannotOverrideFreshDataWithStaleHoursOrAnUnknownIssue() {
+        var forecast = WeatherDto.builder().date("20261024").time("1800").tmp("2")
+                .forecastIssuedAt("2026-10-23T11:00+09:00").build();
+        var source = new ForecastProvenanceDto("기상청", "", "2026-10-23T02:00Z", null, 0, "", "", 100, true, "");
+        for (var metadata : java.util.Arrays.asList(source, null)) {
+            var hourly = new HourlyWeatherDto("서울", "2026-10-24", "", "", 0, 15, 10, List.of(hour("18:00")), metadata);
+            var letter = WeatherMailBriefingDto.from(forecast, hourly, CLOCK);
+            assertThat(letter.temperature()).isEqualTo("2°C");
+            assertThat(letter.hours()).isEmpty();
+            assertThat(letter.hourlyNotice()).contains("제외");
+        }
     }
 
     @Test

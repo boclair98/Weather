@@ -1,20 +1,26 @@
 package com.example.WebSideProject.controller;
 
+import com.example.WebSideProject.service.WeatherSafetyService;
 import org.junit.jupiter.api.Test;
 import org.springframework.ui.ConcurrentModel;
 import org.springframework.mock.web.MockHttpServletRequest;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 
 class HomeControllerTest {
+    private final WeatherSafetyService weather = mock(WeatherSafetyService.class);
 
     @Test
     void anonymousVisitorGetsPlatformLoginUi() {
-        HomeController controller = new HomeController("https://weather.coders.kr");
+        HomeController controller = new HomeController("https://weather.coders.kr", weather);
         ConcurrentModel model = new ConcurrentModel();
 
         MockHttpServletRequest request = requestWithNonce();
+        request.setMethod("GET");
         String view = controller.home(null, request, model);
+        verify(weather).prefetchBulletins();
 
         assertThat(view).isEqualTo("index");
         assertThat(model.getAttribute("signedIn")).isEqualTo(false);
@@ -27,7 +33,7 @@ class HomeControllerTest {
 
     @Test
     void validatedCodersIdentityIsShownAsSignedIn() {
-        HomeController controller = new HomeController("https://weather.coders.kr/");
+        HomeController controller = new HomeController("https://weather.coders.kr/", weather);
         ConcurrentModel model = new ConcurrentModel();
 
         controller.home("validated-user-id", requestWithNonce(), model);

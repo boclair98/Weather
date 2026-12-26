@@ -13,25 +13,25 @@ const first = process.argv.slice(2).find(value => !value.startsWith("--")) || fs
 if (!first || !first.endsWith(".jar") || !fs.existsSync(path.resolve(root,"build/libs",first))) {
     throw new Error("Build the test JAR with bootJar first");
 }
-let attempts = {}, mailbox = [], failures = new Set(), delay = 0, mode = "", slow = "";
+let attempts = {}, completed = {}, mailbox = [], failures = new Set(), delay = 0, mode = "", slow = "";
 const two = n => String(n).padStart(2,"0");
 const kst = offset => new Date(Date.now() + 9*3600000 + (offset || 0)*86400000).toISOString();
 const day = offset => kst(offset).slice(0,10).replaceAll("-","");
 const now = () => day(0) + kst().slice(11,13) + "00";
-const api = item => ({response:{header:{resultCode:"00"},body:{items:{item}}}});
+const api = item => ({response:{header:{resultCode:"00"},body:{pageNo:1,totalCount:item.length,items:{item}}}});
 function hourly(nx, params) {
     let items = [];
     for(let d=0; d<=2; d++) for(let h=0; h<24; h++) {
-        const cold = nx >= 65;
-        const snow = nx >= 65 && h === 18;
-        const wet = nx < 65 && h === 15;
+        const cold = nx >= 65 || mode === "decimal";
+        const snow = h === 18 && (mode === "decimal" ? nx < 65 : cold);
+        const wet = !cold && h === 15;
         const values = {
             TMP:cold ? -11+Math.round(5*Math.sin((h-5)*Math.PI/12)): 18+Math.round(4*Math.sin((h-7)*Math.PI/12)),
             PTY:snow?3:wet?1:0, SKY:snow||wet?4:h<9?3:1, POP:snow?30:wet?80:h===17?20:10,
             REH:60, WSD:1.8
         };
         if (mode === "mixed-wind" && h===18) Object.assign(values,{PTY:1, POP:90, SKY:4, WSD:9});
-        if (h===6 && (mode!=="extremes" || params.base_time==="0200")) values.TMN=cold?-16:14;
+        if (h===6 && (!["extremes","decimal"].includes(mode) || params.base_time==="0200")) values.TMN=cold?-16:14;
         if (h===15) values.TMX=cold?-6:22;
         for(const [category,value] of Object.entries(values)) {
             items.push({baseDate:params.base_date,baseTime:params.base_time,nx,ny:Number(params.ny),fcstDate:day(d),fcstTime:two(h)+"00",category,fcstValue:String(value)});
@@ -54,6 +54,11 @@ function location(query, kind) {
     }
     if (/없는지역|결과없음|xyz/.test(query)) return {documents:[]};
     const northern = /서울|강남|홍대|마포/.test(query);
+    if (mode === "decimal" && /과천/.test(query)) {
+        return {documents:kind === "address.json" ? [
+            {address_name:"경기도 과천시",address_type:"REGION",x:"126.987",y:"37.429"}
+        ] : []};
+    }
     const district = northern?"서울특별시 강남구":"대전광역시 유성구";
     const coords = northern ? {x:"127.027",y:"37.498"} : {x:"127.356589",y:"36.361653"};
     const station = /역$/.test(query);
@@ -72,26 +77,35 @@ const server = http.createServer((req,res)=>{
         res.writeHead(status,{"Content-Type":"application/json;charset=UTF-8","Cache-Control":"no-store"});
         res.end(JSON.stringify(payload));
     };
-    if (name === "inspection") return send({attempts,mailbox});
+    if (name === "inspection") return send({attempts,completed,mailbox});
     if (name === "scenario" && req.method === "POST") {
         failures = new Set((params.fail||"").split(","));
         delay = Math.min(Number(params.delay)||0,6500);
         slow = params.slow || "";
         mode = params.mode || "";
-        if (params.reset) {attempts={}; mailbox=[];}
+        if (params.reset) {attempts={}; completed={}; mailbox=[];}
         return send({ok:true});
     }
     attempts[name]=(attempts[name]||0)+1;
     setTimeout(()=>{
+        completed[name] = (completed[name] || 0) + 1;
         if (failures.has(name)) return send({error:"fixture outage"},503);
         const nx = Number(params.nx);
         switch(name){
         case "getVilageFcst": return send(hourly(nx,params));
         case "getUltraSrtNcst": {
-            const values={T1H:nx>=65?"-11":"20",REH:"61",WSD:"1.5",RN1:"0",PTY:"0"};
+            const values={T1H:mode==="decimal"?"-10.5":nx>=65?"-11":"20",REH:"61",WSD:"1.5",RN1:"0",PTY:"0"};
             return send(api(Object.entries(values).map(([category,obsrValue])=>({baseDate:params.base_date,baseTime:params.base_time,nx:Number(params.nx),ny:Number(params.ny),category,obsrValue}))));
         }
-        case "getWthrWrnMsg": return send(api([{tmFc:day(-1)+"1600",t1:"한파주의보 발표",t2:"(1) 한파주의보 : 대전광역시",
+        case "getWthrWrnMsg":
+            if (mode === "decimal") {
+                const zone = "경기도(과천, 안산, 시흥, 김포, 동두천, 고양, 양주, 의정부, 구리, 남양주, 군포, 의왕, 하남, 이천, 안성, 광주, 파주남부, 용인동북부, 용인서북부, 용인남부, 여주동남부, 여주서부, 양평동부, 양평서부)";
+                const t5 = day(-1)+"2100";
+                const t6 = "o 한파주의보 : "+zone+", 서울";
+                return send(api([{tmFc:day(-1)+"1100",t2:"(7) 한파주의보 발표 : "+zone,t3:"(7) "+t5,t5,t6},
+                    {tmFc:t5,t2:"(1) 대설주의보 발표 : 제주도",t3:"(1) "+t5,t5,t6:t6+"\no 대설주의보 : 제주도"}]));
+            }
+            return send(api([{tmFc:day(-1)+"1600",t1:"한파주의보 발표",t2:"(1) 한파주의보 : 대전광역시",
             t3:day(-1)+"1800",t5:day(-1)+"1800",t6:"o 한파주의보 : 대전광역시"}]));
         case "getCtprvnRltmMesureDnsty": return send({response:{header:{resultCode:"00"},body:{items:[
             {stationName:params.sidoName==="서울"?"강남구":"유성구",dataTime:kst().slice(0,13).replace("T"," ")+":00",pm10Value:"24",pm10Grade1h:"1",pm25Value:"11",pm25Grade1h:"1"}

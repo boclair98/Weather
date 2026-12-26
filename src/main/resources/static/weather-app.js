@@ -347,20 +347,25 @@
         const letter = mailPreviewData;
         briefingPreviewTitle.textContent = selectedLocation.locationName + " · " + (letter?.editionLabel || "날씨 메일");
         document.getElementById("previewEdition").textContent = letter?.summaryLabel || "날씨 한편";
-        const highlights = (letter?.details || []).filter(row => /주의보|경보/.test(row.label)).map(row => row.label);
-        const clothes = letter?.details?.find(row => row.label.includes("옷차림"));
-        if (clothes) highlights.push(clothes.text);
-        document.getElementById("previewSafety").textContent = highlights.join("\n");
-        briefingPreviewDate.textContent = (letter ? letter.dateLabel + " · " + letter.forecastTimeLabel
+        const details = letter?.details || [];
+        const highlights = details.filter(row => row.highlight).map(row => {
+            const block = document.createElement("div");
+            const label = document.createElement("strong");
+            label.textContent = row.label;
+            block.append(label, row.highlight);
+            return block;
+        });
+        document.getElementById("previewSafety").replaceChildren(...highlights);
+        briefingPreviewDate.textContent = (letter ? letter.dateLabel + " · " + (letter.displayTimeLabel || letter.forecastTimeLabel)
             : localDateValue(forecastDayOffset)) + " · 섭씨(°C) · 한국 시간";
         briefingPreviewDecision.textContent = letter?.headline || "메일 내용을 확인하고 있어요.";
-        briefingPreviewDecisionDetail.textContent = letter ? letter.temperature + " · " + letter.condition : "";
+        briefingPreviewDecisionDetail.textContent = letter ? [...new Set([letter.temperature, letter.condition])].join(" · ") : "";
         briefingPreviewTemp.textContent = letter?.temperatureSummary || "—";
         briefingPreviewRain.textContent = letter?.precipitationSummary || "—";
         briefingPreviewAir.textContent = letter?.airQualitySummary || "—";
-        briefingPreviewHeadline.textContent = letter ? (letter.fallback ? "이전 자료 · " : "") +
+        briefingPreviewHeadline.textContent = letter ? (letter.fallbackMessage ? letter.fallbackMessage + " " : "") +
             "발표 " + letter.issuedAtLabel + " · 조회 " + letter.fetchedAtLabel : "";
-        const rows = (letter?.hours || []).map(hour => {
+        const rows = (letter?.hourlyDataAvailable === false ? [] : letter?.hours || []).map(hour => {
             const row = document.createElement("div");
             const time = document.createElement("span"), temperature = document.createElement("strong");
             const condition = document.createElement("span");
@@ -371,8 +376,12 @@
             return row;
         });
         document.getElementById("briefingPreviewPeriods").replaceChildren(...rows);
-        briefingPreviewStyle.textContent = (letter?.details || []).filter(row => row !== clothes).map(row => row.label + " · " + row.text).join("\n");
-        briefingPreviewAction.textContent = letter?.hourlyNotice || "";
+        briefingPreviewStyle.textContent = details.filter(row => row.text !== row.highlight)
+            .map(row => row.label + " · " + row.text).join("\n");
+        briefingPreviewAction.textContent = rows.length ? letter?.hourlyNotice || "" : "";
+        if (!rows.length && letter?.hourlyNotice) {
+            document.getElementById("briefingPreviewPeriods").textContent = letter.hourlyNotice;
+        }
     }
 
     function firstExpectedHour() {

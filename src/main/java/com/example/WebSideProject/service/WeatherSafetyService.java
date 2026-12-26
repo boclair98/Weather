@@ -22,6 +22,8 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Comparator;
@@ -58,8 +60,10 @@ public class WeatherSafetyService {
     private final ProviderReads reads;
     private Clock clock = Clock.systemUTC();
 
+    private static final Duration BULLETIN_TTL = Duration.ofMinutes(2);
+    private final AtomicLong nextPrefetchMillis = new AtomicLong();
     private final Cache<LocalDate, RawBulletin> bulletins = Caffeine.newBuilder()
-            .maximumSize(2).expireAfterWrite(Duration.ofMinutes(2)).build();
+            .maximumSize(2).expireAfterWrite(BULLETIN_TTL).build();
     private final Cache<String, Map<LocalDateTime,Integer>> uv = Caffeine.newBuilder()
             .maximumSize(100).expireAfterWrite(Duration.ofMinutes(30)).build();
     private final Cache<String, List<PollenInsight>> pollenCache = Caffeine.newBuilder()
@@ -131,17 +135,44 @@ public class WeatherSafetyService {
         return restTemplate.getForObject(uri, String.class);
     }
 
-    private record RawBulletin(String body, String fetchedAt) {}
+    private record RegionMinute(WeatherArea region, LocalDateTime minute) {}
+
+    // Never reuse a decision across raw publications or effective-minute boundaries.
+    private record RawBulletin(JSONArray rows, String fetchedAt, Cache<RegionMinute, WarningReport> reports) {
+        RawBulletin(JSONArray rows, String fetchedAt) {
+            this(rows, fetchedAt, Caffeine.newBuilder().maximumSize(256).build());
+        }
+
+        WarningReport resolve(WeatherArea region, LocalDateTime now) {
+            var point = new RegionMinute(region, now.truncatedTo(ChronoUnit.MINUTES));
+            return reports.get(point, key ->
+                    WarningBulletins.fromRows(rows, key.region(), key.minute(), fetchedAt));
+        }
+    }
+
+    /** Prime only the national upstream, never a guessed location. A failed prefetch
+     * is throttled separately and must not suppress an explicit regional request. */
+    public void prefetchBulletins() {
+        if (isBlank(warningApiKey)) return;
+        long next = nextPrefetchMillis.get();
+        long now = clock.millis();
+        if (next > now) return;
+        LocalDate date = koreanNow().toLocalDate();
+        if (bulletins.getIfPresent(date) != null ||
+                !nextPrefetchMillis.compareAndSet(next, now + BULLETIN_TTL.toMillis())) return;
+        reads.start("national-warnings", () -> bulletins.get(date, this::readBulletins), null);
+    }
 
     public WarningReport getWarnings(String locationName) {
         WeatherArea region = WeatherArea.from(locationName);
         if (region.province().isBlank() || isBlank(warningApiKey)) return WarningReport.unavailable(region.label());
         try {
+            LocalDate today = koreanNow().toLocalDate();
+            RawBulletin raw = bulletins.get(today, this::readBulletins);
             LocalDateTime now = koreanNow();
-            RawBulletin raw = bulletins.get(now.toLocalDate(), this::readBulletins);
-            if (raw != null) {
-                WarningReport report = WarningBulletins.parse(raw.body(), region, now, raw.fetchedAt());
-                if ("UNAVAILABLE".equals(report.status())) bulletins.invalidate(now.toLocalDate());
+            if (raw != null && today.equals(now.toLocalDate())) {
+                WarningReport report = raw.resolve(region, now);
+                if ("UNAVAILABLE".equals(report.status())) bulletins.asMap().remove(today, raw);
                 return report;
             }
         } catch (RuntimeException ex) {
@@ -170,10 +201,10 @@ public class WeatherSafetyService {
             if (!"00".equals(response.getJSONObject("header").optString("resultCode"))) return null;
             JSONObject body = response.getJSONObject("body");
             JSONArray rows = body.getJSONObject("items").getJSONArray("item");
-            int total = body.optInt("totalCount", rows.length() < pageSize ? rows.length() : -1);
+            int total = pageNumber(body, "totalCount");
             if (page == 1) expected = total;
             if (total <= 0 || total != expected || total > pageSize * maxPages
-                    || body.optInt("pageNo", page) != page || rows.isEmpty()) return null;
+                    || pageNumber(body, "pageNo") != page || rows.isEmpty()) return null;
             for (int i = 0; i < rows.length(); i++) {
                 JSONObject row = rows.getJSONObject(i);
                 String identity = row.optString("tmFc") + "/" + row.optString("tmSeq") + "/" + row.optString("t5");
@@ -182,11 +213,17 @@ public class WeatherSafetyService {
             }
             if (combined.length() > expected) return null;
             if (combined.length() == expected) {
-                body.getJSONObject("items").put("item", combined);
-                return new RawBulletin(envelope.toString(), clock.instant().toString());
+                return new RawBulletin(combined, clock.instant().toString());
             }
         }
         return null;
+    }
+
+    // Accept the portal's numeric and digit-string encodings, never guessed counts
+    // or fractional values truncated by JSONObject.optInt.
+    private static int pageNumber(JSONObject body, String field) {
+        String digits = body.optString(field, "");
+        return digits.matches("[0-9]{1,9}") ? Integer.parseInt(digits) : -1;
     }
 
     int parseUvIndex(String response, LocalDate targetDate) {

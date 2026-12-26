@@ -26,15 +26,15 @@
     <link rel="manifest" href="/manifest.webmanifest">
     <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
     <link rel="stylesheet" id="weatherWebfont" media="print" crossorigin href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
-    <link rel="stylesheet" href="/weather.css?v=20261227-1">
-    <link rel="stylesheet" href="/weather-letter.css?v=20261227-1">
-    <link rel="stylesheet" href="/weather-observatory.css?v=20261227-1">
-    <script defer src="/weather-letter.js?v=20261227-1"></script>
-    <script defer src="/weather-overview.js?v=20261227-1"></script>
-    <script defer src="/weather-chart.js?v=20261227-1"></script>
-    <script defer src="/weather-workspace.js?v=20261227-1"></script>
-    <script defer src="/weather-compare.js?v=20261227-1"></script>
-    <script defer src="/weather-app.js?v=20261227-1"
+    <link rel="stylesheet" href="/weather.css?v=20261227-2">
+    <link rel="stylesheet" href="/weather-letter.css?v=20261227-2">
+    <link rel="stylesheet" href="/weather-observatory.css?v=20261227-2">
+    <script defer src="/weather-letter.js?v=20261227-2"></script>
+    <script defer src="/weather-overview.js?v=20261227-2"></script>
+    <script defer src="/weather-chart.js?v=20261227-2"></script>
+    <script defer src="/weather-workspace.js?v=20261227-2"></script>
+    <script defer src="/weather-compare.js?v=20261227-2"></script>
+    <script defer src="/weather-app.js?v=20261227-2"
             th:attr="nonce=${cspNonce},data-signed-in=${signedIn}"></script>
 </head>
 <body>
@@ -372,7 +372,8 @@
                             <strong id="briefingPreviewDecision">날씨 정보를 불러오는 중입니다.</strong>
                             <p id="briefingPreviewDecisionDetail">날씨를 선택하면 행동 중심으로 정리됩니다.</p>
                         </div>
-                        <p id="previewSafety" class="mail-preview-notes"></p>
+                        <div id="previewSafety" class="mail-preview-notes"></div>
+                        <a class="letter-official" href="https://www.weather.go.kr/w/special-report/overall.do" target="_blank" rel="noopener noreferrer">기상청 특보 상세 보기 ↗</a>
                         <div class="mail-preview-grid">
                             <div class="mail-preview-metric"><span>기온 범위</span><strong id="briefingPreviewTemp">-</strong></div>
                             <div class="mail-preview-metric"><span>강수 전망</span><strong id="briefingPreviewRain">-</strong></div>
@@ -387,7 +388,7 @@
                             <p id="briefingPreviewHeadline">지역을 선택하면 시간대별 날씨가 보여요.</p>
                         </div>
                         <details class="mail-preview-section letter-preview-details">
-                            <summary>특보 시각과 측정 자료</summary>
+                            <summary>특보 구역과 측정 자료</summary>
                             <p id="briefingPreviewStyle">기온·강수 자료가 부족해 옷차림을 안내할 수 없어요.</p>
                             <p id="briefingPreviewAction">확인할 준비물 정보가 아직 없어요.</p>
                         </details>

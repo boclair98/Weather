@@ -59,6 +59,57 @@ class WeatherSafetyServiceTest {
     }
 
     @Test
+    void firstPageDoesNotWaitForTheNetworkAndSharesOnlyTheRawNationalSnapshot() {
+        var queued = new java.util.ArrayDeque<Runnable>();
+        var rest = mock(RestTemplate.class);
+        var safety = new WeatherSafetyService(rest, new ProviderReads(queued::add, java.time.Duration.ofSeconds(15)));
+        var before = Clock.fixed(Instant.parse("2026-12-27T01:59:59Z"), ZoneOffset.UTC);
+        ReflectionTestUtils.setField(safety, "clock", before);
+        ReflectionTestUtils.setField(safety, "warningApiKey", "test-only");
+        when(rest.getForObject(any(URI.class), eq(String.class))).thenReturn("""
+                {"response":{"header":{"resultCode":"00"},"body":{"pageNo":1,"totalCount":2,"items":{"item":[
+                {"tmFc":"202612270800","t5":"202612270800","t6":"없음"},
+                {"tmFc":"202612270900","t5":"202612271100","t6":"o 한파주의보 : 대전"}
+                ]}}}}
+                """);
+
+        safety.prefetchBulletins();
+        safety.prefetchBulletins();
+        org.mockito.Mockito.verifyNoInteractions(rest);
+        assertThat(queued).hasSize(1);
+        queued.remove().run();
+        var start = safety.getWarnings("대전 유성구");
+        assertThat(start.status()).isEqualTo("SCHEDULED");
+        assertThat(safety.getWarnings("대전 유성구")).isSameAs(start);
+        assertThat(safety.getWarnings("서울 강남구").status()).isEqualTo("NONE");
+        ReflectionTestUtils.setField(safety, "clock", Clock.offset(before, java.time.Duration.ofSeconds(1)));
+        assertThat(safety.getWarnings("대전 유성구").status()).isEqualTo("ACTIVE");
+        verify(rest, times(1)).getForObject(any(URI.class), eq(String.class));
+    }
+
+    @Test
+    void failureOfTheFirstReadDoesNotSuppressExplicitRequestsOrTurnIntoAllClear() {
+        var rest = mock(RestTemplate.class);
+        var safety = new WeatherSafetyService(rest, TestProviderReads.direct());
+        ReflectionTestUtils.setField(safety, "clock", Clock.fixed(Instant.parse("2026-12-27T02:00:00Z"), ZoneOffset.UTC));
+        safety.prefetchBulletins();
+        org.mockito.Mockito.verifyNoInteractions(rest);
+        ReflectionTestUtils.setField(safety, "warningApiKey", "test-only");
+        when(rest.getForObject(any(URI.class), eq(String.class))).thenThrow(new IllegalStateException())
+                .thenReturn("", """
+                {"response":{"header":{"resultCode":"00"},"body":{"pageNo":1,"totalCount":1,"items":{"item":[
+                {"tmFc":"202612270900","t5":"202612270900","t6":"o 한파주의보 : 대전"}
+                ]}}}}
+                """);
+        safety.prefetchBulletins();
+        safety.prefetchBulletins();
+        verify(rest, times(1)).getForObject(any(URI.class), eq(String.class));
+        assertThat(safety.getWarnings("대전 유성구").status()).isEqualTo("UNAVAILABLE");
+        assertThat(safety.getWarnings("대전 유성구").status()).isEqualTo("ACTIVE");
+        verify(rest, times(3)).getForObject(any(URI.class), eq(String.class));
+    }
+
+    @Test
     void warningPagesMustBeCompleteAndConsistentBeforeTheyCanBeReused() {
         RestTemplate rest = mock(RestTemplate.class);
         WeatherSafetyService safety = new WeatherSafetyService(rest, TestProviderReads.direct());
@@ -80,6 +131,28 @@ class WeatherSafetyServiceTest {
         var requests = ArgumentCaptor.forClass(URI.class);
         verify(rest, times(4)).getForObject(requests.capture(),eq(String.class));
         assertThat(requests.getAllValues().get(3).getQuery()).contains("pageNo=2");
+    }
+
+    @Test
+    void aPartialPageWithoutValidCountsNeverBecomesACachedAllClear() {
+        var rest = mock(RestTemplate.class);
+        var safety = new WeatherSafetyService(rest, TestProviderReads.direct());
+        ReflectionTestUtils.setField(safety, "clock", Clock.fixed(Instant.parse("2026-12-27T02:00:00Z"), ZoneOffset.UTC));
+        ReflectionTestUtils.setField(safety, "warningApiKey", "test-only");
+        String envelope = """
+                {"response":{"header":{"resultCode":"00"},"body":{%s"items":{"item":[
+                {"tmFc":"202612270800","t5":"202612270800","t6":"없음"}]}}}}
+                """;
+        when(rest.getForObject(any(URI.class), eq(String.class))).thenReturn(
+                envelope.formatted("\"pageNo\":1,"),
+                envelope.formatted("\"totalCount\":1,"),
+                envelope.formatted("\"pageNo\":1.5,\"totalCount\":1,"),
+                envelope.formatted("\"pageNo\":1,\"totalCount\":\"unknown\","),
+                envelope.formatted("\"pageNo\":\"1\",\"totalCount\":\"1\","));
+        for (int i=0; i<4; i++) assertThat(safety.getWarnings("대전 유성구").status()).isEqualTo("UNAVAILABLE");
+        assertThat(safety.getWarnings("대전 유성구").status()).isEqualTo("NONE");
+        assertThat(safety.getWarnings("서울 종로구").status()).isEqualTo("NONE");
+        verify(rest, times(5)).getForObject(any(URI.class),eq(String.class));
     }
 
     @Test
