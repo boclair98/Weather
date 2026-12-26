@@ -67,6 +67,17 @@ class RouteBriefingDtoTest {
         assertThat(briefing.headline()).contains("자료가 부족").doesNotContain("무난");
     }
 
+    @Test
+    void rainAndHighWindHaveToOccurAtTheSameEndpointToChangeThePackingList() {
+        var wind = weather("17").toBuilder().wsd("9").pty("0").pop("10").build();
+        var rain = weather("16").toBuilder().wsd("1").pty("1").pop("90").build();
+        for (var route : java.util.List.of(briefing(wind,rain), briefing(rain,wind))) {
+            assertThat(String.join(" ", route.checklist())).contains("우산").doesNotContain("비바람");
+        }
+        var combined = rain.toBuilder().wsd("9").build();
+        assertThat(String.join(" ",briefing(rain,combined).checklist())).contains("방수 겉옷").doesNotContain("우산");
+    }
+
     private RouteBriefingDto briefing(WeatherDto origin, WeatherDto destination) {
         return RouteBriefingDto.from(
                 LocationDto.Response.builder().locationName("출발지").build(),

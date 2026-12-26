@@ -34,6 +34,9 @@ public class EmailVerificationChallenge {
     @Column(nullable = false, length = 64)
     private String ownerId;
 
+    @Column(unique = true, length = 64)
+    private String activeOwner;
+
     @Column(nullable = false, length = 254)
     private String email;
 
@@ -61,6 +64,7 @@ public class EmailVerificationChallenge {
             LocalDateTime expiresAt
     ) {
         this.ownerId = ownerId;
+        this.activeOwner = ownerId;
         this.email = email;
         this.tokenHash = tokenHash;
         this.expiresAt = expiresAt;

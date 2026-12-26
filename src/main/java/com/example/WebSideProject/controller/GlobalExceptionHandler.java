@@ -58,6 +58,20 @@ public class GlobalExceptionHandler {
         return error(HttpStatus.FORBIDDEN, "ACCESS_DENIED", e.getMessage(), e, false);
     }
 
+    @ExceptionHandler({org.springframework.dao.DataIntegrityViolationException.class,
+            org.springframework.dao.OptimisticLockingFailureException.class})
+    public ResponseEntity<ApiErrorResponse> handleConflict(DataAccessException e) {
+        return error(HttpStatus.CONFLICT, "STATE_CHANGED",
+                "이미 처리했거나 설정이 바뀌었어요. 최신 상태를 확인해주세요.", e, false);
+    }
+
+    @ExceptionHandler({org.springframework.web.method.annotation.MethodArgumentTypeMismatchException.class,
+            org.springframework.http.converter.HttpMessageNotReadableException.class,
+            org.springframework.web.bind.MissingServletRequestParameterException.class})
+    public ResponseEntity<ApiErrorResponse> handleMalformedInput(Exception e) {
+        return error(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "입력값의 형식을 확인해주세요.", e, false);
+    }
+
     @ExceptionHandler(DataAccessException.class)
     public ResponseEntity<ApiErrorResponse> handleDatabase(DataAccessException e) {
         return error(
@@ -111,9 +125,9 @@ public class GlobalExceptionHandler {
     ) {
         String requestId = RequestIdFilter.currentOrNew();
         if (logStackTrace) {
-            log.error("API 오류 requestId={}, code={}", requestId, code, exception);
+            log.error("API 오류 requestId={}, code={}, type={}", requestId, code, exception.getClass().getSimpleName());
         } else {
-            log.warn("API 요청 거부 requestId={}, code={}, message={}", requestId, code, message);
+            log.warn("API 요청 거부 requestId={}, code={}", requestId, code);
         }
 
         return ResponseEntity.status(status)

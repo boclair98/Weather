@@ -34,6 +34,12 @@ check('same place deduplicates but same name in different grids stays distinct',
     assert.notEqual(Workspace.locationKey(seoul), Workspace.locationKey(another));
     assert.notEqual(Workspace.locationKey(seoul), Workspace.locationKey({...seoul, locationName: '서울 종로구'}));
     assert.equal(Workspace.locationKey(null), '');
+assert.notEqual(Workspace.locationKey(seoul), Workspace.locationKey({...seoul, regionName:'서울 용산구'}));
+const longAddress = ('대전 유성구 ' + '온천로'.repeat(40)).slice(0, 100);
+const label = Workspace.locationContext({locationName:'가'.repeat(95)+'🗺️지도',regionName:longAddress});
+assert.ok(label.length <= 200 && label.endsWith(' · ' + longAddress));
+assert.ok(!/[\uD800-\uDFFF]/.test(label), 'no split surrogate at the end of the shortened name');
+assert.equal(Workspace.locationContext({locationName:'서울',regionName:'서울'}),'서울');
 });
 check('uniqueLocations respects limits after filtering corrupt entries and does not mutate inputs', () => {
     const input = [null, seoul, seoul, busan];
@@ -107,6 +113,31 @@ check('malformed or timezone-ambiguous snapshots fail closed without throwing', 
     assert.equal(Workspace.validSnapshot(snapshot(), seoul, -1, now), false);
     assert.equal(Workspace.validSnapshot(snapshot(), seoul, 3, now), false);
     assert.equal(Workspace.validSnapshot(snapshot(), seoul, 0, new Date(NaN)), false);
+});
+
+check('shared links retain a Korean district without exposing exact addresses or GPS names', () => {
+    assert.equal(Workspace.shareRegion({...seoul,regionName:'서울특별시 중구 세종대로 110'}),'서울특별시 중구');
+    assert.equal(Workspace.shareRegion({...seoul,regionName:'대전광역시 유성구 봉명동 42-1'}),'대전광역시 유성구 봉명동');
+    assert.equal(Workspace.shareRegion({...seoul,regionName:'현재 위치'}),'공유 지역');
+    assert.equal(Workspace.shareRegion({...seoul,regionName:'제주특별자치도 제주시 한림읍 가상리 1'}),'제주특별자치도 제주시 한림읍');
+    const shared = new URLSearchParams('date=2026-10-26&day=2');
+    assert.deepEqual(Workspace.shareDate(shared,now),{offset:1,expired:false});
+    assert.deepEqual(Workspace.shareDate(shared,new Date('2026-10-27T00:00+09:00')),{offset:0,expired:true});
+    assert.deepEqual(Workspace.shareDate(new URLSearchParams('day=2'),now),{offset:2,expired:false});
+});
+check('Korean calendar uses KST across years, line folding, escaping and invalid-time rejection', () => {
+    const data = {date:'20261231',start:'23:30',end:'01:30',name:'서울, 중구; \r\nLOCATION:x',
+        title:'외출',description:'한글과 구름 ☁️'.repeat(35)};
+    const text = Workspace.calendar(data,now);
+    assert.ok(text.split('\r\n').every(s=>Buffer.byteLength(s,'utf8')<=75));
+    const unfolded = text.replaceAll('\r\n ','');
+    assert.ok(unfolded.includes('DTSTART;TZID=Asia/Seoul:20261231T233000\r\n'));
+    assert.ok(unfolded.includes('DTEND;TZID=Asia/Seoul:20270101T013000\r\n'));
+    assert.ok(unfolded.includes('LOCATION:서울\\, 중구\\; \\nLOCATION:x'));
+    assert.ok(unfolded.includes('DESCRIPTION:'+data.description));
+    assert.ok(unfolded.endsWith('END:VCALENDAR\r\n'));
+    assert.equal(Workspace.calendar({...data,date:'20260229'}),null);
+    assert.equal(Workspace.calendar({...data,end:'24:00'}),null);
 });
 
 console.log(`Weather workspace: ${cases} regression cases passed`);

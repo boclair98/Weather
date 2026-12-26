@@ -11,18 +11,13 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-import java.util.concurrent.TimeUnit;
+import java.time.LocalDate;
+import java.time.LocalTime;
 
 @RestController
 @RequestMapping("/api/routes")
 @RequiredArgsConstructor
 public class RouteBriefingController {
-
-    private static final CacheControl ROUTE_CACHE = CacheControl
-            .maxAge(10, TimeUnit.MINUTES)
-            .staleWhileRevalidate(10, TimeUnit.MINUTES)
-            .staleIfError(30, TimeUnit.MINUTES)
-            .cachePublic();
 
     private final RouteBriefingService routeBriefingService;
 
@@ -30,10 +25,16 @@ public class RouteBriefingController {
     public ResponseEntity<RouteBriefingDto> getBriefing(
             @RequestParam String originQuery,
             @RequestParam String destinationQuery,
-            @RequestParam(defaultValue = "MORNING") WeatherPeriod period
+            @RequestParam(defaultValue = "MORNING") WeatherPeriod period,
+            @RequestParam(required = false) LocalDate targetDate,
+            @RequestParam(required = false) LocalTime departureTime,
+            @RequestParam(required = false) Integer durationMinutes,
+            @RequestParam(required = false) java.util.UUID originChoice,
+            @RequestParam(required = false) java.util.UUID destinationChoice
     ) {
         return ResponseEntity.ok()
-                .cacheControl(ROUTE_CACHE)
-                .body(routeBriefingService.getBriefing(originQuery, destinationQuery, period));
+                .cacheControl(CacheControl.noStore())
+                .body(routeBriefingService.getBriefing(originQuery, destinationQuery, period,
+                        targetDate, departureTime, durationMinutes, originChoice, destinationChoice));
     }
 }

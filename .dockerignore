@@ -5,6 +5,17 @@
 build
 out
 .env
+.env.*
+.coders/
+*.key
+*.pem
+*.p12
+*.pfx
+*.jks
+*.db
+*.sqlite*
+node_modules/
+uploads/
 *.local
 *.log
 docs

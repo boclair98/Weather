@@ -27,17 +27,19 @@ class FrontendContractTest {
             context.setVariable("cspNonce", "test-nonce");
             String rendered = engine.process("index", context);
             assertThat(rendered.trim()).endsWith("</html>");
-            assertThat(rendered).contains("nonce=\"test-nonce\"", "function renderAirReadings", "weather-chart.js");
+            assertThat(rendered).contains("nonce=\"test-nonce\"", "weather-app.js?v=20261227-1", "weather-chart.js",
+                    "data-signed-in=\"" + signedIn + "\"");
+            assertThat(rendered).doesNotContain("function renderAirReadings");
         }
     }
 
     @Test
     void exposesThreeDayPlannerShareAndPwaContracts() throws IOException {
-        String html = classpathText("/templates/index.html");
+        String html = classpathText("/templates/index.html") + classpathText("/static/weather-app.js");
 
         assertThat(html)
                 .contains("/manifest.webmanifest")
-                .contains("/weather.css?v=20261122-status-contrast-v1")
+                .contains("/weather.css?v=20261227-1")
                 .contains("data-day-offset=\"0\"")
                 .contains("data-day-offset=\"1\"")
                 .contains("data-day-offset=\"2\"")
@@ -47,7 +49,7 @@ class FrontendContractTest {
                 .contains("buildWeatherShareUrl")
                 .contains("restoreSharedWeather")
                 .contains("navigator.serviceWorker.register")
-                .contains("service-worker-v17.js")
+                .contains("service-worker-v18.js")
                 .contains("<dialog class=\"location-search-dialog\" id=\"weatherSearch\"")
                 .contains("data-inline=\"true\"")
                 .contains("className = \"place-search-action\"")
@@ -88,8 +90,11 @@ class FrontendContractTest {
                 .contains("id=\"decisionExplanation\"")
                 .contains("id=\"riskFactorList\"")
                 .contains("renderRiskFactors")
-                .contains("const loginUrl")
-                .contains("if (locations.length === 1)")
+                .contains("document.currentScript.dataset.signedIn")
+                .contains("if (!suggest && locations.length === 1)")
+                .contains("queueSuggestions")
+                .contains("selectForecastDay(0, {forceRefresh: true})")
+                .contains("/api/weather/warnings")
                 .contains("날씨를 불러옵니다.")
                 .contains("날씨를 볼 장소를 골라주세요")
                 .contains("id=\"refreshWeather\"")
@@ -116,7 +121,7 @@ class FrontendContractTest {
                 .contains("requestJson")
                 .contains("weather-last-snapshot-v2");
         assertThat(html)
-                .contains("th:attr=\"nonce=${cspNonce}\"")
+                .contains("th:attr=\"nonce=${cspNonce},data-signed-in=${signedIn}\"")
                 .contains("id=\"plannerQuality\"")
                 .contains("id=\"privacyConsent\"")
                 .contains("/api/users/me/data");
@@ -134,7 +139,6 @@ class FrontendContractTest {
                 .contains("body[data-weather-theme=\"rain\"]")
                 .contains("#mainContent .hourly-track")
                 .contains("#mainContent .air-quality-summary")
-                .contains("content-visibility: auto")
                 .contains("@media (min-width: 761px) and (max-width: 1023px)")
                 .contains("#mainContent.has-weather-location .daily-periods")
                 .contains("@media (max-width: 760px)")
@@ -142,6 +146,11 @@ class FrontendContractTest {
 
         String observatoryCss = classpathText("/static/weather-observatory.css");
         assertThat(observatoryCss)
+                .contains(".warning-banner")
+                .contains(".today-overview")
+                .contains(".hourly-item strong")
+                .contains("env(safe-area-inset-bottom)")
+                .contains("body[data-theme=\"dark\"]")
                 .contains("weather-search-modal-open .mobile-weather-nav")
                 .contains("@media (max-width: 640px) and (max-height: 620px)")
                 .contains("weather-nav a[href=\"#weatherSearch\"]")
@@ -156,12 +165,14 @@ class FrontendContractTest {
 
     @Test
     void serviceWorkerKeepsApiResponsesNetworkOnly() throws IOException {
-        String worker = classpathText("/static/service-worker-v17.js");
+        String worker = classpathText("/static/service-worker-v18.js");
 
         assertThat(worker)
-                .contains("weather-shell-v40")
-                .contains("weather.css?v=20261122-status-contrast-v1")
-                .contains("weather-observatory.css?v=20261122-first-use-v5")
+                .contains("weather-shell-v42")
+                .contains("/weather-app.js?v=20261227-1")
+                .contains("/weather-overview.js?v=20261227-1")
+                .contains("weather.css?v=20261227-1")
+                .contains("weather-observatory.css?v=20261227-1")
                 .contains("url.pathname.startsWith(\"/api/\")")
                 .contains("request.mode === \"navigate\"")
                 .contains("OFFLINE")

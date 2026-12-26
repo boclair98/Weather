@@ -31,7 +31,7 @@ class HourlyWeatherServiceTest {
         assertThat(hourly.minimumTemperature()).isEqualTo(18);
         assertThat(hourly.maximumTemperature()).isEqualTo(21);
         assertThat(hourly.maximumPrecipitationProbability()).isEqualTo(80);
-        assertThat(hourly.precipitationSummary()).isEqualTo("10:00~12:00 비 가능성");
+        assertThat(hourly.precipitationSummary()).isEqualTo("10:00~11:00 비 예보 · 11:00~12:00 강수 가능성");
         assertThat(hourly.hours().get(1).humidity()).isEqualTo(82);
         assertThat(hourly.provenance().qualityStatus()).isEqualTo("VERIFIED");
         assertThat(hourly.provenance().completenessPercent()).isEqualTo(100);
@@ -74,7 +74,7 @@ class HourlyWeatherServiceTest {
     @Test
     void malformedAndOutOfRangeMeasurementsAreNotCountedAsValidSourceFields() {
         JSONArray items = new JSONArray();
-        String date = LocalDate.now().format(DateTimeFormatter.BASIC_ISO_DATE);
+        String date = LocalDate.now(java.time.ZoneId.of("Asia/Seoul")).format(DateTimeFormatter.BASIC_ISO_DATE);
         addHour(items, date, "0900", "-999", "-1", "9", "101", "NaN", "9");
 
         HourlyWeatherDto hourly = service(response(items)).getHourlyWeather(60, 127, "서울시청", 0);
@@ -97,7 +97,7 @@ class HourlyWeatherServiceTest {
     @Test
     void actualZeroMeasurementsRemainValidAndDistinctFromMissingValues() {
         JSONArray items = new JSONArray();
-        String date = LocalDate.now().format(DateTimeFormatter.BASIC_ISO_DATE);
+        String date = LocalDate.now(java.time.ZoneId.of("Asia/Seoul")).format(DateTimeFormatter.BASIC_ISO_DATE);
         addHour(items, date, "0900", "0", "0", "0", "0", "0.0", "1");
 
         HourlyWeatherDto hourly = service(response(items)).getHourlyWeather(60, 127, "서울시청", 0);
@@ -128,9 +128,52 @@ class HourlyWeatherServiceTest {
         assertThat(hourly.hours().get(0).precipitation()).isEqualTo("자료 없음");
     }
 
+    @Test
+    void anEntireMissingHourCountsAgainstCompletenessAndPreventsAnAllClear() {
+        var items = new JSONArray();
+        String date = LocalDate.now(java.time.ZoneId.of("Asia/Seoul")).format(DateTimeFormatter.BASIC_ISO_DATE);
+        for (String time : List.of("1700","1900")) addHour(items, date, time, "11","0","0","70","2.0","1");
+        var result = service(response(items)).getHourlyWeather(60,127,"서울",0);
+        assertThat(result.hours()).hasSize(2);
+        assertThat(result.precipitationSummary()).contains("일부 없음");
+        assertThat(result.provenance().notice()).contains("3개 정시", "12개 확인");
+        assertThat(result.provenance().completenessPercent()).isEqualTo(67);
+        assertThat(result.provenance().qualityStatus()).isNotEqualTo("VERIFIED");
+    }
+
+    @Test
+    void cannotMixTheWrongGridIssueOrUnattributedRowsIntoTheSelectedSnowForecast() {
+        JSONArray items = new JSONArray();
+        String date = LocalDate.now(java.time.ZoneId.of("Asia/Seoul")).format(DateTimeFormatter.BASIC_ISO_DATE);
+        for (String field : List.of("nx", "ny", "baseTime", "baseDate")) {
+            addField(items, "1800", "PTY", "0");
+            items.getJSONObject(items.length() - 1).put(field, field.startsWith("base") ? "9999" : "1");
+        }
+        addField(items, "1800", "PTY", "0");
+        items.getJSONObject(items.length() - 1).put("baseTime", JSONObject.NULL);
+        addHour(items, date, "1800", "-2", "30", "3", "75", "3.1", "4");
+        addField(items, "1800", "PTY", "3");
+        var selected = service(response(items)).getHourlyWeather(60, 127, "대전 유성구", 0);
+        assertThat(selected.hours()).singleElement().satisfies(hour -> {
+            assertThat(hour.getCondition()).isEqualTo("흐림 · 눈");
+            assertThat(hour.precipitationProbability()).isEqualTo(30);
+        });
+        assertThat(selected.provenance().completenessPercent()).isEqualTo(100);
+    }
+
+    @Test
+    void conflictingFieldsWithinOneIssueAreNeverTreatedAsACompleteForecast() {
+        JSONArray items = new JSONArray();
+        addField(items, "1800", "PTY", "0");
+        addField(items, "1800", "PTY", "3");
+        var weather = service(response(items));
+        assertThatThrownBy(() -> weather.getHourlyWeather(60, 127, "서울", 0))
+                .isInstanceOf(IllegalStateException.class);
+    }
+
     private void addField(JSONArray items, String time, String category, String value) {
         items.put(new JSONObject()
-                .put("fcstDate", LocalDate.now().format(DateTimeFormatter.BASIC_ISO_DATE))
+                .put("fcstDate", LocalDate.now(java.time.ZoneId.of("Asia/Seoul")).format(DateTimeFormatter.BASIC_ISO_DATE))
                 .put("fcstTime", time)
                 .put("category", category)
                 .put("fcstValue", value));
@@ -142,7 +185,8 @@ class HourlyWeatherServiceTest {
                 mock(WeatherSafetyService.class),
                 new ExternalApiGuard(
                         new SimpleMeterRegistry(), Runnable::run, java.time.Duration.ofSeconds(1)
-                )
+                ),
+                TestProviderReads.direct()
         );
         ReflectionTestUtils.setField(service, "apiKey", "test-key");
         ReflectionTestUtils.setField(service, "baseUrl", "https://weather.example.test");
@@ -151,7 +195,7 @@ class HourlyWeatherServiceTest {
 
     private String forecastResponse() {
         JSONArray items = new JSONArray();
-        String date = LocalDate.now().format(DateTimeFormatter.BASIC_ISO_DATE);
+        String date = LocalDate.now(java.time.ZoneId.of("Asia/Seoul")).format(DateTimeFormatter.BASIC_ISO_DATE);
         addHour(items, date, "0900", "18", "20", "0", "55", "1.2", "1");
         addHour(items, date, "1000", "19", "80", "1", "82", "3.4", "4");
         addHour(items, date, "1100", "21", "70", "0", "76", "2.0", "3");
@@ -200,7 +244,7 @@ class HourlyWeatherServiceTest {
         @Override
         @SuppressWarnings("unchecked")
         public <T> T getForObject(URI url, Class<T> responseType) {
-            return (T) response;
+            return (T) KmaForecastFixture.forRequest(url, response);
         }
     }
 }

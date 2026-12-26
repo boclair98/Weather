@@ -40,7 +40,7 @@ class WeatherMailControllerTest {
         );
 
         ArgumentCaptor<User> user = ArgumentCaptor.forClass(User.class);
-        verify(mailService).sendWeatherMail(user.capture(), org.mockito.ArgumentMatchers.same(weather));
+        verify(mailService).sendAdminPreview(user.capture(), org.mockito.ArgumentMatchers.same(weather));
         assertThat(user.getValue().getEmail()).isEqualTo("recipient@example.com");
         assertThat(user.getValue().getLocationName()).isEqualTo("을지로3가");
         assertThat(response.getBody()).containsEntry("locationName", "을지로3가");

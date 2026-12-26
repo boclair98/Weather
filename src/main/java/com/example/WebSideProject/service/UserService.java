@@ -26,7 +26,7 @@ import java.util.regex.Pattern;
 public class UserService {
 
     private static final int MAX_RECIPIENTS = 10;
-    private static final String PRIVACY_CONSENT_VERSION = "2026-08-09";
+    private static final String PRIVACY_CONSENT_VERSION = "2026-12-27";
     private static final Pattern EMAIL_PATTERN = Pattern.compile("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$");
 
     private final UserRepository userRepository;
@@ -62,6 +62,9 @@ public class UserService {
     @Transactional
     public List<UserDto.Response> registerAll(UserDto.RegisterRequest request, String codersUserId) {
         requireCodersIdentity(codersUserId);
+        if (!request.isMorningEnabled() && !request.isAfternoonEnabled() && !request.isEveningEnabled()) {
+            throw new IllegalArgumentException("정기 메일을 받을 시간을 하나 이상 선택해주세요.");
+        }
         if (codersIdentityRequired || emailVerificationRequired) {
             if (emailVerificationService == null) {
                 throw new IllegalStateException("이메일 인증 기능이 준비되지 않았습니다.");
@@ -99,6 +102,8 @@ public class UserService {
         if (existingUser.isPresent()) {
             User user = existingUser.get();
             if (identity != null) {
+                // Only a freshly verified address may be linked to an ownerless legacy account.
+                user.claimCodersIdentity(identity);
                 verifyOwnership(user, codersUserId);
             }
             user.updateName(request.getName());
@@ -132,14 +137,8 @@ public class UserService {
             );
             user.recordPrivacyConsent(PRIVACY_CONSENT_VERSION);
             user.subscribe();
-            eventPublisher.publishEvent(new SubscriptionWelcomeMailRequested(user));
             return toResponse(user, "구독 정보가 새롭게 업데이트되었습니다.");
         }
-
-        boolean hasNotificationTime = request.isMorningEnabled()
-                || request.isAfternoonEnabled()
-                || request.isEveningEnabled();
-        boolean morningEnabled = request.isMorningEnabled() || !hasNotificationTime;
 
         User user = User.builder()
                 .name(request.getName())
@@ -159,7 +158,7 @@ public class UserService {
                 .temperatureAlertEnabled(request.isTemperatureAlertEnabled())
                 .airQualityAlertEnabled(request.isAirQualityAlertEnabled())
                 .windAlertEnabled(request.isWindAlertEnabled())
-                .morningEnabled(morningEnabled)
+                .morningEnabled(request.isMorningEnabled())
                 .afternoonEnabled(request.isAfternoonEnabled())
                 .eveningEnabled(request.isEveningEnabled())
                 .morningTime(request.getMorningTime())
@@ -172,33 +171,7 @@ public class UserService {
         log.info("신규 구독자 등록: userId={}", saved.getId());
         eventPublisher.publishEvent(new SubscriptionWelcomeMailRequested(saved));
 
-        return UserDto.Response.builder()
-                .id(saved.getId())
-                .name(saved.getName())
-                .email(saved.getEmail())
-                .subscribed(saved.isSubscribed())
-                .locationName(saved.getLocationName())
-                .latitude(saved.getLatitude())
-                .longitude(saved.getLongitude())
-                .nx(saved.getNx())
-                .ny(saved.getNy())
-                .ageGroup(saved.getAgeGroup())
-                .gender(saved.getGender())
-                .temperatureSensitivity(saved.getTemperatureSensitivity())
-                .activityType(saved.getActivityType())
-                .smartAlertEnabled(saved.isSmartAlertEnabled())
-                .rainAlertEnabled(saved.isRainAlertEnabled())
-                .temperatureAlertEnabled(saved.isTemperatureAlertEnabled())
-                .airQualityAlertEnabled(saved.isAirQualityAlertEnabled())
-                .windAlertEnabled(saved.isWindAlertEnabled())
-                .morningEnabled(saved.isMorningEnabled())
-                .afternoonEnabled(saved.isAfternoonEnabled())
-                .eveningEnabled(saved.isEveningEnabled())
-                .morningTime(saved.getMorningTime())
-                .afternoonTime(saved.getAfternoonTime())
-                .eveningTime(saved.getEveningTime())
-                .message("구독이 완료되었습니다! 선택한 시간에 날씨를 보내드릴게요 🌤️")
-                .build();
+        return toResponse(saved, "구독했어요. 첫 브리핑 발송을 요청했어요.");
     }
 
     private List<String> extractEmails(UserDto.RegisterRequest request) {
@@ -233,11 +206,10 @@ public class UserService {
     }
 
     private void ensureSingleVerifiedEmail(String ownerId, String verifiedEmail) {
-        Optional<User> existingSubscription = userRepository.findFirstByOwnerIdOrderByIdAsc(ownerId)
-                .or(() -> userRepository.findByCodersUserId(ownerId));
+        Optional<User> existingSubscription = findOwnedSubscription(ownerId);
         if (existingSubscription.isPresent()
                 && !existingSubscription.get().getEmail().equalsIgnoreCase(verifiedEmail)) {
-            throw new SecurityException("로그인 계정에는 이메일 하나만 연결할 수 있습니다. 기존 이메일로 구독하거나 내 데이터 완전 삭제 후 다시 시도해주세요.");
+            throw new SecurityException("로그인 계정에는 이메일 하나만 연결할 수 있습니다. 기존 이메일로 구독하거나 구독·발송·인증 기록을 삭제한 뒤 다시 시도해주세요.");
         }
     }
 
@@ -278,11 +250,17 @@ public class UserService {
 
     @Transactional
     public UserDto.Response resubscribe(String email, String codersUserId) {
-        User user = userRepository.findByEmail(normalizeEmail(email))
-                .orElseThrow(() -> new IllegalArgumentException("존재하지 않는 이메일입니다."));
-        verifyOwnership(user, codersUserId);
-        user.subscribe();
-        return toResponse(user, "구독이 재개되었습니다!");
+        String owner = requireAndNormalizeCodersIdentity(codersUserId);
+        if (owner == null) throw new SecurityException("로그인 후 이용해주세요.");
+        String address = normalizeEmail(email);
+        User user = userRepository.lockAllOwned(owner).stream()
+                .filter(candidate -> candidate.getEmail().equalsIgnoreCase(address))
+                .findFirst().orElseThrow(() -> new SecurityException("본인의 구독 정보만 변경할 수 있습니다."));
+        if (!user.isPaused()) {
+            throw new IllegalArgumentException("일시정지한 구독만 재개할 수 있어요. 해지한 주소는 이메일을 인증하고 다시 신청해 주세요.");
+        }
+        user.resume();
+        return toResponse(user, "일시정지한 주소의 수신을 재개했어요.");
     }
 
     @Transactional
@@ -324,26 +302,19 @@ public class UserService {
         return toResponse(user, "스타일 추천 기준이 변경되었습니다.");
     }
 
-    @Transactional
-    public List<User> getSubscribedUsers() {
-        List<User> users = userRepository.findAllBySubscribedTrue();
-        users.forEach(User::ensureUnsubscribeToken);
-        return users;
+    private static final org.springframework.data.domain.Pageable PAGE =
+            org.springframework.data.domain.PageRequest.of(0, 100);
+
+    public List<User> activePage(long after, boolean alertsOnly) {
+        return userRepository.activePage(after, alertsOnly, PAGE);
     }
 
-    public List<User> getDueSubscribedUsers(WeatherPeriod period, LocalTime time) {
+    public List<User> duePage(WeatherPeriod period, LocalDate date, LocalTime start, LocalTime end, long after) {
         return switch (period) {
-            case MORNING -> userRepository.findDueMorningSubscribers(time);
-            case AFTERNOON -> userRepository.findDueAfternoonSubscribers(time);
-            case EVENING -> userRepository.findDueEveningSubscribers(time);
+            case MORNING -> userRepository.findDueMorningSubscribers(start, end, date, after, PAGE);
+            case AFTERNOON -> userRepository.findDueAfternoonSubscribers(start, end, date, after, PAGE);
+            case EVENING -> userRepository.findDueEveningSubscribers(start, end, date, after, PAGE);
         };
-    }
-
-    @Transactional
-    public boolean claimScheduledMail(Long userId, WeatherPeriod period, LocalDate date) {
-        User user = userRepository.findById(userId)
-                .orElseThrow(() -> new IllegalArgumentException("존재하지 않는 사용자입니다."));
-        return user.claimScheduledMail(period, date);
     }
 
     public User getUserByEmail(String email) {
@@ -378,18 +349,50 @@ public class UserService {
     }
 
     @Transactional
+    public UserDto.Response setPaused(String codersUserId, boolean paused) {
+        List<User> owned = lockSubscriptionGroup(codersUserId);
+        // Some pre-verification accounts had several addresses. Never revive an address
+        // which has independently unsubscribed, including through the link in a message.
+        List<User> eligible = owned.stream().filter(u -> paused ? u.isSubscribed() : u.isPaused()).toList();
+        if (eligible.isEmpty()) {
+            throw new IllegalArgumentException(paused ? "수신 중인 구독이 없어요." : "일시정지한 구독이 없어요.");
+        }
+        for (User user : eligible) {
+            if (paused) user.pause();
+            else user.resume();
+        }
+        return toResponse(eligible.get(0), paused ? "이 계정의 정기 메일과 위험 알림을 일시정지했어요."
+                : "일시정지한 주소의 수신을 재개했어요.");
+    }
+
+    @Transactional
     public UserDto.Response unsubscribeCurrent(String codersUserId) {
-        User user = findCurrentUser(codersUserId);
-        user.unsubscribe();
-        return toResponse(user, "구독이 취소되었습니다.");
+        List<User> owned = lockSubscriptionGroup(codersUserId);
+        for (User user : owned) {
+            if (user.isSubscribed() || user.isPaused()) user.unsubscribe();
+        }
+        return toResponse(owned.get(0), "이 계정의 모든 구독을 해지했어요.");
+    }
+
+    private List<User> lockSubscriptionGroup(String codersUserId) {
+        String owner = requireAndNormalizeCodersIdentity(codersUserId);
+        if (owner == null) throw new SecurityException("로그인 후 이용해주세요.");
+        List<User> owned = userRepository.lockAllOwned(owner);
+        if (owned.isEmpty()) throw new IllegalArgumentException("현재 계정에 연결된 구독이 없습니다.");
+        return owned;
     }
 
     @Transactional
     public void deleteCurrentData(String codersUserId) {
-        User user = findCurrentUser(codersUserId);
-        userRepository.deleteMailHistoriesByEmail(user.getEmail());
-        userRepository.delete(user);
-        log.info("사용자 요청에 따라 구독 개인정보 완전 삭제: userId={}", user.getId());
+        String owner = requireAndNormalizeCodersIdentity(codersUserId);
+        if (owner == null) throw new SecurityException("내 정보 삭제는 로그인 후 이용해주세요.");
+        if (emailVerificationService != null) emailVerificationService.deleteForOwner(owner);
+        // Legacy accounts may have more than one address. Lock them in stable order before
+        // removing their delivery data, including any history saved while the delete waited.
+        for (User user : userRepository.lockAllOwned(owner)) {
+            userRepository.deleteMailHistoriesByEmail(user.getEmail());
+            userRepository.delete(user);
+        }
     }
 
     private void requireCodersIdentity(String codersUserId) {
@@ -431,34 +434,18 @@ public class UserService {
         return toResponse(user, "스마트 위험 알림 설정이 변경되었습니다.");
     }
 
-    @Transactional
-    public boolean markSmartAlertSent(Long userId, String fingerprint) {
-        User user = userRepository.findById(userId)
-                .orElseThrow(() -> new IllegalArgumentException("존재하지 않는 사용자입니다."));
-        if (user.hasReceivedSmartAlert(fingerprint)) {
-            return false;
-        }
-        user.markSmartAlertSent(fingerprint);
-        return true;
-    }
-
     private Optional<User> findOwnedSubscription(String codersUserId) {
-        return userRepository.findFirstByOwnerIdOrderByIdAsc(codersUserId)
-                .or(() -> userRepository.findByCodersUserId(codersUserId));
+        return userRepository.findOwnedForManagement(codersUserId, org.springframework.data.domain.PageRequest.of(0, 1))
+                .stream().findFirst();
     }
 
     private void verifyOwnership(User user, String codersUserId) {
-        if (!codersIdentityRequired) {
+        if (!codersIdentityRequired && !emailVerificationRequired) {
             return;
         }
         String normalized = normalizeCodersUserId(codersUserId);
         if (normalized == null) {
             throw new SecurityException("로그인 후 이용해주세요.");
-        }
-        if ((user.getOwnerId() == null || user.getOwnerId().isBlank())
-                && (user.getCodersUserId() == null || user.getCodersUserId().isBlank())) {
-            user.claimCodersIdentity(normalized);
-            return;
         }
         if (!user.isOwnedBy(normalized)) {
             throw new SecurityException("본인의 구독 정보만 변경할 수 있습니다.");
@@ -484,6 +471,10 @@ public class UserService {
                 .name(user.getName())
                 .email(user.getEmail())
                 .subscribed(user.isSubscribed())
+                .paused(user.isPaused())
+                .lastMorningMailDate(user.getLastMorningMailDate())
+                .lastAfternoonMailDate(user.getLastAfternoonMailDate())
+                .lastEveningMailDate(user.getLastEveningMailDate())
                 .locationName(user.getLocationName())
                 .latitude(user.getLatitude())
                 .longitude(user.getLongitude())

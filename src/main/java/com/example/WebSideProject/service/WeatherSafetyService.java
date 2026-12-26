@@ -6,7 +6,10 @@ import lombok.extern.slf4j.Slf4j;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.cache.annotation.Cacheable;
+import com.example.WebSideProject.dto.WarningReport;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
+import java.time.Duration;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestTemplate;
 import org.springframework.web.util.UriComponentsBuilder;
@@ -19,15 +22,18 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
-import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Comparator;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class WeatherSafetyService {
 
-    private static final DateTimeFormatter API_HOUR = DateTimeFormatter.ofPattern("yyyyMMddHH");
+    private static final DateTimeFormatter API_HOUR = DateTimeFormatter.ofPattern("uuuuMMddHH").withResolverStyle(java.time.format.ResolverStyle.STRICT);
     private static final ZoneId KOREA_ZONE = ZoneId.of("Asia/Seoul");
 
     @Value("${weather-safety.warning.api-key:}")
@@ -49,107 +55,160 @@ public class WeatherSafetyService {
     private String pollenBaseUrl;
 
     private final RestTemplate restTemplate;
+    private final ProviderReads reads;
     private Clock clock = Clock.systemUTC();
 
-    @Cacheable(
-            cacheNames = "weather",
-            key = "'safety:' + (#locationName == null ? '' : #locationName) + ':' + #dayOffset",
-            sync = true
-    )
+    private final Cache<LocalDate, RawBulletin> bulletins = Caffeine.newBuilder()
+            .maximumSize(2).expireAfterWrite(Duration.ofMinutes(2)).build();
+    private final Cache<String, Map<LocalDateTime,Integer>> uv = Caffeine.newBuilder()
+            .maximumSize(100).expireAfterWrite(Duration.ofMinutes(30)).build();
+    private final Cache<String, List<PollenInsight>> pollenCache = Caffeine.newBuilder()
+            .maximumSize(100).expireAfterWrite(Duration.ofMinutes(30)).build();
+
     public SafetyInsightDto getSafetyInsight(String locationName, int dayOffset) {
         if (dayOffset < 0 || dayOffset > 2) {
             throw new IllegalArgumentException("dayOffset은 0부터 2까지만 지원합니다.");
         }
 
-        int uvIndex = safelyGetUvIndex(locationName, dayOffset);
-        PollenInsight pollen = safelyGetPollen(locationName, dayOffset);
-        WarningInsight warning = dayOffset == 0
-                ? safelyGetWarning(locationName)
-                : WarningInsight.empty();
-        return new SafetyInsightDto(
-                uvIndex,
-                pollen.type(),
-                pollen.level(),
-                warning.title(),
-                warning.details()
-        );
+        LocalDateTime now = koreanNow();
+        String area = areaCode(locationName);
+        String cacheKey = area + ":" + now.format(API_HOUR);
+        var radiation = area == null || isBlank(uvApiKey)
+                ? null : reads.start("uv", () -> uv.get(cacheKey, key -> fetchUv(area, now)), Map.<LocalDateTime, Integer>of());
+        List<CompletableFuture<List<PollenInsight>>> pollens = area == null || isBlank(pollenApiKey)
+                ? List.of() : pollenEndpoints(now.getMonthValue()).stream()
+                .map(endpoint -> reads.start("pollen",
+                        () -> pollenCache.get(cacheKey + ":" + endpoint, key -> fetchPollen(area, now, endpoint)), null))
+                .toList();
+        var warnings = reads.start("warnings", () -> getWarnings(locationName),
+                WarningReport.unavailable(WeatherArea.from(locationName).label()));
+        Map<LocalDateTime,Integer> series = radiation == null ? Map.of() : radiation.join();
+        if (series == null) series = Map.of();
+        int index = maximumUv(series, now.toLocalDate().plusDays(dayOffset));
+        PollenInsight pollen = pollens.stream()
+                .map(CompletableFuture::join)
+                .filter(java.util.Objects::nonNull)
+                .map(days -> days.get(dayOffset))
+                .max(Comparator.comparingInt(PollenInsight::level))
+                .orElse(PollenInsight.empty());
+        WarningReport report = warnings.join();
+        String title = report.titlesAt(now, now.plusSeconds(1));
+        return new SafetyInsightDto(index, pollen.type(), pollen.level(), title,
+                "-".equals(title) ? "-" : report.region() + " · 기상청 특보 확인", report, series);
     }
 
-    private int safelyGetUvIndex(String locationName, int dayOffset) {
-        if (isBlank(uvApiKey)) return -1;
+    private Map<LocalDateTime,Integer> fetchUv(String area, LocalDateTime requestedAt) {
         try {
-            String areaNo = areaCode(locationName);
-            LocalDateTime requestedAt = koreanNow().withMinute(0).withSecond(0).withNano(0);
-            URI uri = publicDataUri(uvBaseUrl + "/getUVIdxV5", uvApiKey)
-                    .queryParam("pageNo", 1)
-                    .queryParam("numOfRows", 1)
-                    .queryParam("dataType", "JSON")
-                    .queryParam("areaNo", areaNo)
-                    .queryParam("time", requestedAt.format(API_HOUR))
-                    .build(true)
-                    .toUri();
-            String response = restTemplate.getForObject(uri, String.class);
-            return parseUvIndex(response, requestedAt.toLocalDate().plusDays(dayOffset));
-        } catch (Exception e) {
-            log.warn("자외선지수 조회 실패. 기본 날씨만 제공합니다. reason={}", e.getMessage());
-            return -1;
+            String body = readIndex(uvBaseUrl + "/getUVIdxV5", uvApiKey, area, requestedAt);
+            var values = parseUvSeries(body);
+            return values.isEmpty() ? null : values;
+        } catch (RuntimeException e) {
+            log.warn("자외선지수 조회 실패. 기본 날씨만 제공합니다.");
+            return null;
         }
     }
 
-    private PollenInsight safelyGetPollen(String locationName, int dayOffset) {
-        if (isBlank(pollenApiKey)) return PollenInsight.empty();
+    private List<PollenInsight> fetchPollen(String area, LocalDateTime requestedAt, String endpoint) {
         try {
-            LocalDateTime requestedAt = koreanNow();
-            String endpoint = pollenEndpoint(requestedAt.getMonthValue());
-            URI uri = publicDataUri(pollenBaseUrl + "/" + endpoint, pollenApiKey)
-                    .queryParam("pageNo", 1)
-                    .queryParam("numOfRows", 1)
-                    .queryParam("dataType", "JSON")
-                    .queryParam("areaNo", areaCode(locationName))
-                    .queryParam("time", requestedAt.format(API_HOUR))
-                    .build(true)
-                    .toUri();
-            String response = restTemplate.getForObject(uri, String.class);
-            return parsePollen(response, dayOffset, pollenType(endpoint));
-        } catch (Exception e) {
-            log.warn("꽃가루지수 조회 실패. 기본 날씨만 제공합니다. reason={}", e.getMessage());
-            return PollenInsight.empty();
+            String body = readIndex(pollenBaseUrl + "/" + endpoint, pollenApiKey, area, requestedAt);
+            List<PollenInsight> days = java.util.stream.IntStream.rangeClosed(0, 2)
+                    .mapToObj(day -> parsePollen(body, day, pollenType(endpoint))).toList();
+            return days.stream().noneMatch(p -> p.level() >= 0) ? null : days;
+        } catch (RuntimeException e) {
+            log.warn("꽃가루지수 조회 실패. 기본 날씨만 제공합니다.");
+            return null;
         }
     }
 
-    private WarningInsight safelyGetWarning(String locationName) {
-        if (isBlank(warningApiKey)) return WarningInsight.empty();
+    private String readIndex(String url, String key, String area, LocalDateTime requestedAt) {
+        URI uri = publicDataUri(url, key)
+                .queryParam("pageNo", 1)
+                .queryParam("numOfRows", 1)
+                .queryParam("dataType", "JSON")
+                .queryParam("areaNo", area)
+                .queryParam("time", requestedAt.format(API_HOUR))
+                .build(true).toUri();
+        return restTemplate.getForObject(uri, String.class);
+    }
+
+    private record RawBulletin(String body, String fetchedAt) {}
+
+    public WarningReport getWarnings(String locationName) {
+        WeatherArea region = WeatherArea.from(locationName);
+        if (region.province().isBlank() || isBlank(warningApiKey)) return WarningReport.unavailable(region.label());
         try {
-            String today = koreanNow().toLocalDate().format(DateTimeFormatter.BASIC_ISO_DATE);
+            LocalDateTime now = koreanNow();
+            RawBulletin raw = bulletins.get(now.toLocalDate(), this::readBulletins);
+            if (raw != null) {
+                WarningReport report = WarningBulletins.parse(raw.body(), region, now, raw.fetchedAt());
+                if ("UNAVAILABLE".equals(report.status())) bulletins.invalidate(now.toLocalDate());
+                return report;
+            }
+        } catch (RuntimeException ex) {
+            log.warn("기상특보 현황을 확인하지 못했습니다.");
+        }
+        return WarningReport.unavailable(region.label());
+    }
+
+    private RawBulletin readBulletins(LocalDate date) {
+        final int pageSize = 100;
+        final int maxPages = 5;
+        var combined = new JSONArray();
+        var seen = new java.util.HashSet<String>();
+        int expected = -1;
+        for (int page = 1; page <= maxPages; page++) {
             URI uri = publicDataUri(warningBaseUrl + "/getWthrWrnMsg", warningApiKey)
-                    .queryParam("pageNo", 1)
-                    .queryParam("numOfRows", 1)
+                    .queryParam("pageNo", page).queryParam("numOfRows", pageSize)
                     .queryParam("dataType", "JSON")
-                    .queryParam("fromTmFc", today)
-                    .queryParam("toTmFc", today)
-                    .queryParam("stnId", 108)
-                    .build(true)
-                    .toUri();
-            String response = restTemplate.getForObject(uri, String.class);
-            return parseWarning(response, regionKeyword(locationName));
-        } catch (Exception e) {
-            log.warn("기상특보 조회 실패. 기본 날씨만 제공합니다. reason={}", e.getMessage());
-            return WarningInsight.empty();
+                    .queryParam("fromTmFc", date.minusDays(6).format(DateTimeFormatter.BASIC_ISO_DATE))
+                    .queryParam("toTmFc", date.format(DateTimeFormatter.BASIC_ISO_DATE))
+                    .queryParam("stnId", 108).build(true).toUri();
+            String raw = restTemplate.getForObject(uri, String.class);
+            if (raw == null || raw.isBlank()) return null;
+            JSONObject envelope = new JSONObject(raw);
+            JSONObject response = envelope.getJSONObject("response");
+            if (!"00".equals(response.getJSONObject("header").optString("resultCode"))) return null;
+            JSONObject body = response.getJSONObject("body");
+            JSONArray rows = body.getJSONObject("items").getJSONArray("item");
+            int total = body.optInt("totalCount", rows.length() < pageSize ? rows.length() : -1);
+            if (page == 1) expected = total;
+            if (total <= 0 || total != expected || total > pageSize * maxPages
+                    || body.optInt("pageNo", page) != page || rows.isEmpty()) return null;
+            for (int i = 0; i < rows.length(); i++) {
+                JSONObject row = rows.getJSONObject(i);
+                String identity = row.optString("tmFc") + "/" + row.optString("tmSeq") + "/" + row.optString("t5");
+                if (!seen.add(identity)) return null;
+                combined.put(row);
+            }
+            if (combined.length() > expected) return null;
+            if (combined.length() == expected) {
+                body.getJSONObject("items").put("item", combined);
+                return new RawBulletin(envelope.toString(), clock.instant().toString());
+            }
         }
+        return null;
     }
 
     int parseUvIndex(String response, LocalDate targetDate) {
+        return maximumUv(parseUvSeries(response), targetDate);
+    }
+
+    private int maximumUv(Map<LocalDateTime,Integer> series, LocalDate targetDate) {
+        return series.entrySet().stream().filter(e -> e.getKey().toLocalDate().equals(targetDate))
+                .mapToInt(Map.Entry::getValue).max().orElse(-1);
+    }
+
+    private Map<LocalDateTime,Integer> parseUvSeries(String response) {
         JSONArray items = responseItems(response);
-        if (items.isEmpty()) return -1;
+        if (items.isEmpty()) return Map.of();
         JSONObject item = items.getJSONObject(0);
         LocalDateTime base = LocalDateTime.parse(item.getString("date"), API_HOUR);
-        List<Integer> values = new ArrayList<>();
+        Map<LocalDateTime,Integer> values = new HashMap<>();
         for (int offset = 0; offset <= 75; offset += 3) {
-            if (!base.plusHours(offset).toLocalDate().equals(targetDate)) continue;
             int value = parseInt(item.optString("h" + offset), -1);
-            if (value >= 0) values.add(value);
+            if (value >= 0) values.put(base.plusHours(offset), value);
         }
-        return values.stream().mapToInt(Integer::intValue).max().orElse(-1);
+        return Map.copyOf(values);
     }
 
     PollenInsight parsePollen(String response, int dayOffset, String type) {
@@ -161,20 +220,8 @@ public class WeatherSafetyService {
             case 1 -> "tomorrow";
             default -> "dayaftertomorrow";
         };
-        return new PollenInsight(type, parseInt(item.optString(field), -1));
-    }
-
-    WarningInsight parseWarning(String response, String region) {
-        JSONArray items = responseItems(response);
-        if (items.isEmpty()) return WarningInsight.empty();
-        String activeWarnings = items.getJSONObject(0).optString("t6", "");
-        for (String rawLine : activeWarnings.split("\\R")) {
-            String line = rawLine.replaceFirst("^o\\s*", "").trim();
-            if (line.isBlank() || !line.contains(region)) continue;
-            String title = line.contains(":") ? line.substring(0, line.indexOf(':')).trim() : "기상특보";
-            return new WarningInsight(title, region + " 지역에 " + title + "가 발효 중입니다.");
-        }
-        return WarningInsight.empty();
+        int level = parseInt(item.optString(field), -1);
+        return level >= 0 && level <= 3 ? new PollenInsight(type, level) : PollenInsight.empty();
     }
 
     private UriComponentsBuilder publicDataUri(String url, String apiKey) {
@@ -194,10 +241,11 @@ public class WeatherSafetyService {
         return items == null ? new JSONArray() : items.optJSONArray("item", new JSONArray());
     }
 
-    private String pollenEndpoint(int month) {
-        if (month >= 3 && month <= 5) return "getOakPollenRiskIdxV3";
-        if (month >= 5 && month <= 7) return "getPinePollenRiskIdxV3";
-        return "getWeedsPollenRiskndxV3";
+    // Public API windows for oak, pine and weeds. Outside the season the source has no reading.
+    private List<String> pollenEndpoints(int month) {
+        if (month >= 3 && month <= 6) return List.of("getOakPollenRiskIdxV3", "getPinePollenRiskIdxV3");
+        if (month >= 8 && month <= 10) return List.of("getWeedsPollenRiskndxV3");
+        return List.of();
     }
 
     private String pollenType(String endpoint) {
@@ -207,7 +255,7 @@ public class WeatherSafetyService {
     }
 
     private String areaCode(String locationName) {
-        return switch (regionKeyword(locationName)) {
+        return switch (WeatherArea.from(locationName).province()) {
             case "부산" -> "2600000000";
             case "대구" -> "2700000000";
             case "인천" -> "2800000000";
@@ -224,29 +272,9 @@ public class WeatherSafetyService {
             case "경북" -> "4700000000";
             case "경남" -> "4800000000";
             case "제주" -> "5000000000";
-            default -> "1100000000";
+            case "서울" -> "1100000000";
+            default -> null;
         };
-    }
-
-    private String regionKeyword(String locationName) {
-        String value = locationName == null ? "" : locationName;
-        if (value.contains("부산")) return "부산";
-        if (value.contains("대구")) return "대구";
-        if (value.contains("인천")) return "인천";
-        if (value.contains("광주")) return "광주";
-        if (value.contains("대전")) return "대전";
-        if (value.contains("울산")) return "울산";
-        if (value.contains("세종")) return "세종";
-        if (value.contains("경기") || value.contains("수원") || value.contains("성남")) return "경기";
-        if (value.contains("강원")) return "강원";
-        if (value.contains("충북")) return "충북";
-        if (value.contains("충남")) return "충남";
-        if (value.contains("전북")) return "전북";
-        if (value.contains("전남")) return "전남";
-        if (value.contains("경북")) return "경북";
-        if (value.contains("경남") || value.contains("창원")) return "경남";
-        if (value.contains("제주")) return "제주";
-        return "서울";
     }
 
     private int parseInt(String value, int fallback) {
@@ -271,9 +299,5 @@ public class WeatherSafetyService {
         }
     }
 
-    record WarningInsight(String title, String details) {
-        static WarningInsight empty() {
-            return new WarningInsight("-", "-");
-        }
-    }
+
 }

@@ -70,8 +70,8 @@ public class WeatherMailController {
             @RequestParam(defaultValue = "MORNING") WeatherPeriod period,
             @RequestParam(required = false) String baseDate,
             @RequestParam(required = false) String baseTime,
-            @RequestParam(defaultValue = "60") @Min(1) @Max(200) int nx,
-            @RequestParam(defaultValue = "127") @Min(1) @Max(300) int ny,
+            @RequestParam(defaultValue = "60") @Min(1) @Max(149) int nx,
+            @RequestParam(defaultValue = "127") @Min(1) @Max(253) int ny,
             @RequestParam(defaultValue = "서울특별시 중구 을지로3가") @Size(max = 200) String locationName,
             @RequestHeader(value = "X-Admin-Key", required = false) String adminKey
     ) {
@@ -87,7 +87,7 @@ public class WeatherMailController {
                 && baseTime != null && !baseTime.isBlank()
                 ? weatherService.getWeatherForBase(nx, ny, period, locationName, baseDate, baseTime)
                 : weatherService.getWeather(nx, ny, period, locationName);
-        mailService.sendWeatherMail(user, weather);
+        mailService.sendAdminPreview(user, weather);
         return ResponseEntity.ok(Map.of(
                 "message", "테스트 메일 발송을 시작했습니다.",
                 "locationName", locationName

@@ -54,6 +54,15 @@ public class User {
     @Column(nullable = false)
     private boolean subscribed = true;
 
+    @Column(nullable = false)
+    private boolean paused;
+
+    private LocalDateTime deliveryChangedAt;
+
+    @Version
+    @Column(nullable = false)
+    private long rowVersion;
+
     @Column(unique = true, length = 64)
     private String unsubscribeToken;
 
@@ -138,13 +147,13 @@ public class User {
     protected void onCreate() {
         normalizeStylePreference();
         ensureUnsubscribeToken();
-        this.createdAt = LocalDateTime.now();
+        this.createdAt = koreanNow();
+        this.deliveryChangedAt = createdAt;
     }
 
     @PreUpdate
     @PostLoad
     protected void normalizeStylePreference() {
-        ensureUnsubscribeToken();
         if (this.ageGroup == null) {
             this.ageGroup = AgeGroup.NONE;
         }
@@ -222,19 +231,45 @@ public class User {
         ensureUnsubscribeToken();
     }
 
-    public void unsubscribe() {
+    private static LocalDateTime koreanNow() {
+        return LocalDateTime.now(java.time.ZoneId.of("Asia/Seoul")).truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+    }
+
+    public void pause() {
+        if (!subscribed) throw new IllegalArgumentException("현재 수신 중인 구독만 일시정지할 수 있어요.");
         this.subscribed = false;
-        this.unsubscribedAt = LocalDateTime.now();
+        this.paused = true;
+        this.deliveryChangedAt = koreanNow();
+    }
+
+    public boolean isPaused() {
+        // A preceding application version can set subscribed or unsubscribedAt without clearing paused.
+        return paused && !subscribed && unsubscribedAt == null;
+    }
+
+    public void resume() {
+        if (!isPaused()) throw new IllegalArgumentException("일시정지한 구독만 재개할 수 있어요.");
+        subscribe();
+    }
+
+    public void unsubscribe() {
+        this.paused = false;
+        this.deliveryChangedAt = koreanNow();
+        this.subscribed = false;
+        this.unsubscribedAt = koreanNow();
     }
 
     public void subscribe() {
+        if (!subscribed && !isPaused()) this.unsubscribeToken = UUID.randomUUID().toString().replace("-", "");
+        this.paused = false;
+        this.deliveryChangedAt = koreanNow();
         this.subscribed = true;
         this.unsubscribedAt = null;
     }
 
     public void recordPrivacyConsent(String version) {
         this.privacyConsentVersion = version;
-        this.privacyConsentAt = LocalDateTime.now();
+        this.privacyConsentAt = koreanNow();
     }
 
     public AgeGroup getAgeGroup() {
@@ -286,6 +321,7 @@ public class User {
             int nx,
             int ny
     ) {
+        this.deliveryChangedAt = koreanNow();
         this.locationName = locationName == null || locationName.isBlank() ? this.locationName : locationName;
         this.latitude = latitude;
         this.longitude = longitude;
@@ -304,6 +340,7 @@ public class User {
             TemperatureSensitivity temperatureSensitivity,
             ActivityType activityType
     ) {
+        this.deliveryChangedAt = koreanNow();
         updateStylePreference(ageGroup, gender);
         this.temperatureSensitivity = temperatureSensitivity == null
                 ? TemperatureSensitivity.NONE : temperatureSensitivity;
@@ -333,8 +370,11 @@ public class User {
             LocalTime afternoonTime,
             LocalTime eveningTime
     ) {
-        boolean noTimeSelected = !morningEnabled && !afternoonEnabled && !eveningEnabled;
-        this.morningEnabled = morningEnabled || noTimeSelected;
+        if (!morningEnabled && !afternoonEnabled && !eveningEnabled) {
+            throw new IllegalArgumentException("받을 시간을 하나 이상 선택하거나 일시정지해주세요.");
+        }
+        this.deliveryChangedAt = koreanNow();
+        this.morningEnabled = morningEnabled;
         this.afternoonEnabled = afternoonEnabled;
         this.eveningEnabled = eveningEnabled;
         this.morningTime = normalizeTime(morningTime, DEFAULT_MORNING_TIME);
@@ -362,21 +402,28 @@ public class User {
      * Claims one scheduled slot for a day. The scheduler can run repeatedly
      * without sending the same period twice when multiple app instances are up.
      */
+    public LocalDate lastClaim(WeatherPeriod period) {
+        return switch (period) {
+            case MORNING -> lastMorningMailDate;
+            case AFTERNOON -> lastAfternoonMailDate;
+            case EVENING -> lastEveningMailDate;
+        };
+    }
+
     public boolean claimScheduledMail(WeatherPeriod period, LocalDate date) {
         if (!subscribed || !isEnabledFor(period) || date == null) {
             return false;
         }
+        LocalDate last = lastClaim(period);
+        if (last != null && !date.isAfter(last)) return false;
         switch (period) {
             case MORNING -> {
-                if (date.equals(lastMorningMailDate)) return false;
                 lastMorningMailDate = date;
             }
             case AFTERNOON -> {
-                if (date.equals(lastAfternoonMailDate)) return false;
                 lastAfternoonMailDate = date;
             }
             case EVENING -> {
-                if (date.equals(lastEveningMailDate)) return false;
                 lastEveningMailDate = date;
             }
         }
@@ -418,12 +465,12 @@ public class User {
 
     public void markSmartAlertSent(String fingerprint) {
         this.lastSmartAlertFingerprint = fingerprint;
-        this.lastSmartAlertAt = LocalDateTime.now();
+        this.lastSmartAlertAt = koreanNow();
     }
 
     public boolean isOwnedBy(String codersUserId) {
-        return codersUserId != null
-                && (codersUserId.equals(ownerId) || codersUserId.equals(this.codersUserId));
+        String owner = ownerId == null || ownerId.isBlank() ? this.codersUserId : ownerId;
+        return codersUserId != null && !codersUserId.isBlank() && codersUserId.equals(owner);
     }
 
     public void ensureUnsubscribeToken() {

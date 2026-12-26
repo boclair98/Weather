@@ -110,11 +110,27 @@ public class UserController {
         return ResponseEntity.ok(userService.unsubscribe(email, codersUserId));
     }
 
-    @GetMapping("/unsubscribe")
-    public ResponseEntity<UserDto.Response> unsubscribeFromMail(
-            @RequestParam String token
+    @GetMapping(value = "/unsubscribe", produces = "text/html")
+    public org.springframework.web.servlet.ModelAndView confirmUnsubscribe(@RequestParam String token) {
+        return new org.springframework.web.servlet.ModelAndView("unsubscribe", "token", token);
+    }
+
+    @PostMapping(value = "/unsubscribe/confirm", produces = "text/html")
+    public org.springframework.web.servlet.ModelAndView unsubscribeFromMail(@RequestParam String token) {
+        try {
+            userService.unsubscribeByToken(token);
+            return new org.springframework.web.servlet.ModelAndView("unsubscribe", "result", "수신을 해지했어요.");
+        } catch (IllegalArgumentException invalid) {
+            return new org.springframework.web.servlet.ModelAndView("unsubscribe", "result", "사용할 수 없는 링크예요. 내 구독에서 확인해주세요.");
+        }
+    }
+
+    @PatchMapping("/me/pause")
+    public ResponseEntity<UserDto.Response> pause(
+            @RequestHeader(value = "X-Coders-User", required = false) String codersUserId,
+            @RequestParam boolean paused
     ) {
-        return ResponseEntity.ok(userService.unsubscribeByToken(token));
+        return ResponseEntity.ok(userService.setPaused(codersUserId, paused));
     }
 
     @PatchMapping("/resubscribe")
@@ -147,7 +163,7 @@ public class UserController {
     ) {
         return userService.findCurrentSubscription(codersUserId)
                 .map(ResponseEntity::ok)
-                .orElseGet(() -> ResponseEntity.notFound().build());
+                .orElseGet(() -> ResponseEntity.noContent().build());
     }
 
     @PatchMapping("/me/notifications")
@@ -173,6 +189,24 @@ public class UserController {
         UserDto.Response response = userService.unsubscribeCurrent(codersUserId);
         productFunnelMetrics.record("subscription_cancelled");
         return ResponseEntity.ok(response);
+    }
+
+    @GetMapping("/me/verification")
+    public ResponseEntity<EmailVerificationService.VerificationResponse> pendingVerification(
+            @RequestHeader(value = "X-Coders-User", required = false) String codersUserId
+    ) {
+        return emailVerificationService.pendingForOwner(codersUserId)
+                .map(ResponseEntity::ok)
+                .orElseGet(() -> ResponseEntity.noContent().build());
+    }
+
+    @DeleteMapping("/me/verification")
+    public ResponseEntity<Void> deleteVerification(
+            @RequestHeader(value = "X-Coders-User", required = false) String codersUserId
+    ) {
+        if (codersUserId == null || codersUserId.isBlank()) throw new SecurityException("로그인 후 이용해주세요.");
+        emailVerificationService.deleteForOwner(codersUserId.trim());
+        return ResponseEntity.noContent().build();
     }
 
     @DeleteMapping("/me/data")

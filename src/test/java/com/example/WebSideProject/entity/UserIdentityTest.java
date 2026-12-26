@@ -28,10 +28,17 @@ class UserIdentityTest {
     }
 
     @Test
-    void notificationTimesAlwaysKeepAtLeastOneDelivery() {
+    void turningAllTimesOffCannotSilentlyCreateAMorningSubscription() {
         User user = user("owner-id");
 
-        user.updateNotificationTimes(false, false, false);
+        user.updateNotificationTimes(true, false, false);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> user.updateNotificationTimes(false, false, false))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("일시정지");
+        user.pause();
+        assertThat(user.isSubscribed()).isFalse();
+        assertThat(user.isPaused()).isTrue();
+        user.resume();
+        assertThat(user.isSubscribed()).isTrue();
 
         assertThat(user.isMorningEnabled()).isTrue();
         assertThat(user.isAfternoonEnabled()).isFalse();

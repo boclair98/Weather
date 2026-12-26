@@ -18,6 +18,8 @@ import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.LinkedHashMap;
+import java.util.Comparator;
 
 @Service
 @Slf4j
@@ -33,7 +35,7 @@ public class LocationService {
             new FallbackLocation("수원시 팔달구", 37.2636, 127.0286, "수원", "팔달"),
             new FallbackLocation("춘천시", 37.8813, 127.7300, "춘천"),
             new FallbackLocation("청주시 상당구", 36.6357, 127.4917, "청주"),
-            new FallbackLocation("대전광역시 유성구", 36.3504, 127.3845, "대전", "유성"),
+            new FallbackLocation("대전광역시 유성구", 36.361653, 127.356589, "대전", "유성", "대전유성구"),
             new FallbackLocation("세종특별자치시", 36.4800, 127.2890, "세종"),
             new FallbackLocation("전주시 완산구 한옥마을", 35.8150, 127.1531, "전주", "한옥마을"),
             new FallbackLocation("광주광역시 동구 충장로", 35.1461, 126.9200, "광주", "충장"),
@@ -47,13 +49,17 @@ public class LocationService {
     @Value("${location.kakao.rest-api-key:}")
     private String kakaoRestApiKey;
 
+    @Value("${location.kakao.base-url:https://dapi.kakao.com/v2/local}")
+    private String localBaseUrl = "https://dapi.kakao.com/v2/local";
+
     private final RestTemplate restTemplate;
+    private final ProviderReads reads;
 
     @Cacheable(
             cacheNames = "locations",
             key = "#query == null ? '' : #query.trim().toLowerCase()",
             condition = "#query != null && !#query.isBlank()",
-            sync = true
+            unless = "#result.isEmpty() || #result[0].localFallback || #result[0].partial"
     )
     public List<LocationDto.Response> search(String query) {
         if (query == null || query.isBlank()) {
@@ -67,24 +73,51 @@ public class LocationService {
             return searchFallback(normalizedQuery);
         }
 
-        try {
-            List<LocationDto.Response> keywordResults = requestKakao(
-                    "https://dapi.kakao.com/v2/local/search/keyword.json",
-                    normalizedQuery
-            );
-            if (!keywordResults.isEmpty()) {
-                return keywordResults;
-            }
-
-            List<LocationDto.Response> addressResults = requestKakao(
-                    "https://dapi.kakao.com/v2/local/search/address.json",
-                    normalizedQuery
-            );
-            return addressResults.isEmpty() ? searchFallback(normalizedQuery) : addressResults;
-        } catch (Exception e) {
-            log.warn("Kakao Local API search failed. Falling back to local suggestions. query={}", normalizedQuery, e);
-            return searchFallback(normalizedQuery);
+        // Neither provider response decides the order. A successful address match must
+        // survive keyword failure, and vice versa. Partial responses are not cached.
+        var addresses = reads.start("kakao-address",
+                () -> requestKakao(localBaseUrl + "/search/address.json", normalizedQuery), null);
+        var keywords = reads.start("kakao-keyword",
+                () -> requestKakao(localBaseUrl + "/search/keyword.json", normalizedQuery), null);
+        var addressList = addresses.join();
+        var keywordList = keywords.join();
+        boolean failed = addressList == null || keywordList == null;
+        List<LocationDto.Response> results = new ArrayList<>();
+        if (addressList != null) results.addAll(addressList);
+        if (keywordList != null) results.addAll(keywordList);
+        String key = searchKey(normalizedQuery);
+        if (results.stream().noneMatch(r -> isExactRegion(r, key))) {
+            searchFallback(normalizedQuery).stream()
+                    .filter(r -> isExactRegion(r, key))
+                    .forEach(results::add);
         }
+        if (results.isEmpty() && failed) {
+            throw new IllegalStateException("지역 검색에 연결하지 못했어요. 잠시 후 다시 검색해 주세요.");
+        }
+        results.sort(Comparator.comparingInt(r -> isExactRegion(r, key) ? 0
+                : searchKey(r.getLocationName()).equals(key) ? 1
+                : "REGION".equals(r.getKind()) ? 2 : 3));
+        var unique = new LinkedHashMap<String, LocationDto.Response>();
+        for (var result : results) {
+            String name = searchKey(result.getLocationName());
+            String identity = "REGION".equals(result.getKind()) ? name
+                    : name + "|" + searchKey(result.getRegionName());
+            unique.putIfAbsent(identity, result);
+        }
+        return unique.values().stream().limit(KAKAO_RESULT_SIZE)
+                .map(place -> failed ? place.toBuilder().partial(true).build() : place).toList();
+    }
+
+    private static boolean isExactRegion(LocationDto.Response result, String query) {
+        return "REGION".equals(result.getKind()) && searchKey(result.getLocationName()).equals(query);
+    }
+
+    static String searchKey(String input) {
+        return input.toLowerCase(Locale.ROOT).replaceAll("\\s+", "")
+                .replaceFirst("^(서울|부산|인천|대구|대전|광주|울산|세종|제주|강원|전북)(특별자치시|특별자치도|특별시|광역시)", "$1")
+                .replaceFirst("^경기도", "경기")
+                .replaceFirst("^충청([남북])도", "충$1")
+                .replaceFirst("^경상([남북])도", "경$1").replaceFirst("^전라([남북])도", "전$1");
     }
 
     public LocationDto.Response resolveCoordinates(double latitude, double longitude) {
@@ -97,12 +130,31 @@ public class LocationService {
         Grid grid = convertToGrid(latitude, longitude);
         return LocationDto.Response.builder()
                 .locationName("현재 위치")
-                .regionName("현재 위치")
+                .regionName(regionAt(latitude, longitude))
+                .kind("GPS")
                 .latitude(latitude)
                 .longitude(longitude)
                 .nx(grid.nx())
                 .ny(grid.ny())
                 .build();
+    }
+
+    private String regionAt(double latitude, double longitude) {
+        if (kakaoRestApiKey == null || kakaoRestApiKey.isBlank()) return "현재 위치";
+        try {
+            URI uri = UriComponentsBuilder.fromUriString(localBaseUrl + "/geo/coord2regioncode.json")
+                    .queryParam("x", longitude).queryParam("y", latitude).build().toUri();
+            JSONArray regions = new JSONObject(fetch(uri)).getJSONArray("documents");
+            for (int index = 0; index < regions.length(); index++) {
+                JSONObject area = regions.getJSONObject(index);
+                if ("H".equals(area.optString("region_type")) && !area.optString("address_name").isBlank()) {
+                    return area.optString("address_name");
+                }
+            }
+        } catch (RuntimeException ex) {
+            log.warn("현재 위치의 행정구역을 확인하지 못했습니다.");
+        }
+        return "현재 위치";
     }
 
     private List<LocationDto.Response> requestKakao(String url, String query) {
@@ -113,28 +165,24 @@ public class LocationService {
                 .encode()
                 .toUri();
 
+        return parseKakaoResponse(fetch(uri));
+    }
+
+    private String fetch(URI uri) {
         HttpHeaders headers = new HttpHeaders();
         headers.set(HttpHeaders.AUTHORIZATION, "KakaoAK " + kakaoRestApiKey);
 
-        String response = restTemplate.exchange(
+        return restTemplate.exchange(
                 uri,
                 HttpMethod.GET,
                 new HttpEntity<>(headers),
                 String.class
         ).getBody();
-
-        return parseKakaoResponse(response);
     }
 
     private List<LocationDto.Response> parseKakaoResponse(String response) {
-        if (response == null || response.isBlank()) {
-            return List.of();
-        }
-        JSONObject json = new JSONObject(response);
-        JSONArray documents = json.optJSONArray("documents");
-        if (documents == null) {
-            return List.of();
-        }
+        if (response == null || response.isBlank()) throw new IllegalStateException("지역 검색 응답이 비어 있습니다.");
+        JSONArray documents = new JSONObject(response).getJSONArray("documents");
         List<LocationDto.Response> results = new ArrayList<>();
 
         for (int i = 0; i < documents.length(); i++) {
@@ -145,9 +193,16 @@ public class LocationService {
             try {
                 double longitude = Double.parseDouble(item.optString("x"));
                 double latitude = Double.parseDouble(item.optString("y"));
+                if (!Double.isFinite(longitude) || !Double.isFinite(latitude)
+                        || item.optString("place_name").isBlank() && item.optString("address_name").isBlank()) continue;
                 Grid grid = convertToGrid(latitude, longitude);
+                if (grid.nx() < 1 || grid.nx() > 149 || grid.ny() < 1 || grid.ny() > 253) continue;
 
                 results.add(LocationDto.Response.builder()
+                        .kind("REGION".equals(item.optString("address_type")) ? "REGION"
+                                : item.optString("place_name").isBlank() ? "ADDRESS"
+                                : "SW8".equals(item.optString("category_group_code"))
+                                || item.optString("category_name").contains("기차역") ? "STATION" : "PLACE")
                         .locationName(getLocationName(item))
                         .regionName(getRegionName(item))
                         .latitude(latitude)
@@ -160,6 +215,9 @@ public class LocationService {
             }
         }
 
+        if (documents.length() > 0 && results.isEmpty()) {
+            throw new IllegalStateException("좌표가 있는 국내 지역 자료를 확인할 수 없습니다.");
+        }
         return results;
     }
 
@@ -191,6 +249,9 @@ public class LocationService {
                     Grid grid = convertToGrid(location.latitude(), location.longitude());
                     return LocationDto.Response.builder()
                             .locationName(location.name())
+                            .kind(location.name().endsWith("역") ? "STATION"
+                                    : location.name().matches(".*[시군구동]$") ? "REGION" : "PLACE")
+                            .localFallback(true)
                             .regionName(location.name())
                             .latitude(location.latitude())
                             .longitude(location.longitude())
@@ -243,11 +304,11 @@ public class LocationService {
     private record FallbackLocation(String name, double latitude, double longitude, String... aliases) {
         private boolean matches(String query) {
             String normalizedName = name.toLowerCase(Locale.ROOT);
-            if (normalizedName.contains(query) || query.contains(normalizedName)) {
+            if (searchKey(normalizedName).contains(searchKey(query))) {
                 return true;
             }
             for (String alias : aliases) {
-                if (alias.toLowerCase(Locale.ROOT).contains(query) || query.contains(alias.toLowerCase(Locale.ROOT))) {
+                if (alias.toLowerCase(Locale.ROOT).contains(query)) {
                     return true;
                 }
             }

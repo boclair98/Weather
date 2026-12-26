@@ -1,18 +1,32 @@
 {
   "name": "날씨한편",
   "short_name": "날씨한편",
-  "description": "외출과 이동을 결정하는 맞춤 날씨 브리핑",
+  "description": "우리 동네 기온과 비·눈 시각, 기상특보와 외출 준비를 확인하고 이메일로 받아보세요.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#eef4ff",
-  "theme_color": "#2563eb",
+  "background_color": "#f5f8fc",
+  "theme_color": "#075e9b",
   "lang": "ko-KR",
   "icons": [
     {
-      "src": "/favicon.svg",
-      "sizes": "any",
-      "type": "image/svg+xml",
-      "purpose": "any maskable"
+      "src": "/weather-icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/weather-icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/weather-icon-maskable.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     }
-  ]
+  ],
+  "id": "/",
+  "scope": "/"
 }

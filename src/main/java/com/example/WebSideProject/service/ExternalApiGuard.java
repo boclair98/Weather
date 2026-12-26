@@ -6,7 +6,9 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.time.Duration;
-import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.RejectedExecutionException;
+import org.springframework.web.client.HttpClientErrorException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
@@ -60,7 +62,16 @@ public class ExternalApiGuard {
                 lastFailure = failure;
                 meterRegistry.counter("external.api.calls", "provider", provider, "result", "failure")
                         .increment();
-                if (Thread.currentThread().isInterrupted()) {
+                // A second attempt cannot fix authentication, an invalid query or an exhausted quota.
+                // Cancelling the future does not prove a slow HTTP exchange was interrupted.
+                if (failure instanceof HttpClientErrorException clientFailure) {
+                    if (clientFailure.getStatusCode().value() != 429) {
+                        throw new ExternalApiUnavailableException(provider + " 요청을 확인해주세요.", failure);
+                    }
+                    break;
+                }
+                if (failure instanceof ExternalApiUnavailableException || failure instanceof RejectedExecutionException
+                        || Thread.currentThread().isInterrupted()) {
                     break;
                 }
                 if (attempt == 1) {
@@ -77,7 +88,8 @@ public class ExternalApiGuard {
     }
 
     private <T> T executeWithDeadline(String provider, Supplier<T> operation) {
-        CompletableFuture<T> future = CompletableFuture.supplyAsync(operation, providerExecutor);
+        FutureTask<T> future = new FutureTask<>(operation::get);
+        providerExecutor.execute(future);
         try {
             return future.get(attemptTimeout.toMillis(), TimeUnit.MILLISECONDS);
         } catch (TimeoutException e) {

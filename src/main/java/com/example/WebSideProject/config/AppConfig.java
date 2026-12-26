@@ -31,10 +31,12 @@ public class AppConfig {
 
         RequestConfig requestConfig = RequestConfig.custom()
                 .setConnectionRequestTimeout(Timeout.ofSeconds(2))
-                .setResponseTimeout(Timeout.ofSeconds(8))
+                .setResponseTimeout(Timeout.ofSeconds(5))
                 .build();
 
         CloseableHttpClient httpClient = HttpClients.custom()
+                // Rely on the bounded, provider-aware retry in ExternalApiGuard only.
+                .disableAutomaticRetries()
                 .setConnectionManager(connectionManager)
                 .setDefaultRequestConfig(requestConfig)
                 .evictExpiredConnections()
@@ -83,6 +85,18 @@ public class AppConfig {
         executor.setWaitForTasksToCompleteOnShutdown(false);
         executor.setRejectedExecutionHandler(new ThreadPoolExecutor.AbortPolicy());
         executor.initialize();
+        return executor;
+    }
+
+    // Do not let a slow optional index or address lookup starve the core weather feeds.
+    @Bean(name = "supplementalExecutor")
+    public Executor supplementalExecutor() {
+        ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
+        executor.setCorePoolSize(4);
+        executor.setMaxPoolSize(8);
+        executor.setQueueCapacity(16);
+        executor.setThreadNamePrefix("supplemental-");
+        executor.setRejectedExecutionHandler(new ThreadPoolExecutor.AbortPolicy());
         return executor;
     }
 

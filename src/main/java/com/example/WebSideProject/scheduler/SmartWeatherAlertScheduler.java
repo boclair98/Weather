@@ -17,6 +17,7 @@ import java.time.LocalTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.LinkedHashMap;
 
 @Slf4j
 @Component
@@ -33,49 +34,63 @@ public class SmartWeatherAlertScheduler {
     @SchedulerLock(name = "smart-weather-alert", lockAtLeastFor = "PT1M", lockAtMostFor = "PT25M")
     public void sendSmartWeatherAlerts() {
         WeatherPeriod period = currentPeriod();
-        List<User> users = userService.getSubscribedUsers().stream()
-                .filter(User::isSmartAlertEnabled)
-                .toList();
-        log.info("스마트 날씨 알림 점검 시작: period={}, users={}", period, users.size());
-
-        for (User user : users) {
-            try {
-                WeatherDto weather = weatherService.getWeather(
-                        user.getNx(), user.getNy(), period, user.getLocationName());
-                List<String> alerts = enabledAlerts(user, weather);
-                if (alerts.isEmpty()) {
-                    continue;
-                }
-
-                String alertSummary = String.join(" · ", alerts) + " 주의";
-                String fingerprint = weather.getDate() + ":" + period.name() + ":" + String.join("-", alerts);
-                if (user.hasReceivedSmartAlert(fingerprint)
-                        || !userService.markSmartAlertSent(user.getId(), fingerprint)) {
-                    continue;
-                }
-                mailService.sendSmartAlertMail(user, weather, alertSummary);
-            } catch (Exception e) {
-                log.error("스마트 날씨 알림 처리 실패: userId={}", user.getId(), e);
+        long cursor = 0;
+        while (true) {
+            List<User> users = userService.activePage(cursor, true);
+            if (users.isEmpty()) return;
+            for (User user : users) {
+                cursor = user.getId();
+                prepare(user, period);
             }
+        }
+    }
+
+    private void prepare(User user, WeatherPeriod period) {
+        try {
+            if (!user.isSmartAlertEnabled() || !user.isSubscribed() || user.isPaused()) return;
+            var window = weatherService.getAlertWindow(user, period);
+            // Send one message per check. Preserve the first matching hour for each category.
+            var alerts = new LinkedHashMap<String, String>();
+            if (window.warnings() != null && !window.warnings().isBlank() && !"-".equals(window.warnings())) {
+                alerts.put(window.warnings(), window.warnings());
+            }
+            WeatherDto selected = null;
+            for (WeatherDto point : window.points()) {
+                for (String alert : enabledAlerts(user, point)) {
+                    if (selected == null) selected = point;
+                    String time = point.getTime();
+                    boolean timed = time != null && time.matches("[0-9]{4}") && !alert.equals("대기질") && !alert.equals("꽃가루");
+                    alerts.putIfAbsent(alert, timed ? time.substring(0, 2) + "시 " + alert : alert);
+                }
+            }
+            if (alerts.isEmpty()) return;
+            if (selected == null) selected = window.points().get(0);
+            // The subject covers the check window. The selected forecast retains only the
+            // warnings that overlap its own hour, and the full bulletin lists any end times.
+            String label = String.join(" · ", alerts.values());
+            String fingerprint = selected.getDate() + ":" + period.name() + ":" + String.join("-", alerts.keySet());
+            if (fingerprint.length() > 160) fingerprint = fingerprint.substring(0, 160);
+            if (!user.hasReceivedSmartAlert(fingerprint)) {
+                mailService.sendSmartAlertMail(user, selected, label, fingerprint);
+            }
+        } catch (Exception failure) {
+            log.warn("위험 알림 준비 실패 ({})", failure.getClass().getSimpleName());
         }
     }
 
     private List<String> enabledAlerts(User user, WeatherDto weather) {
         List<String> alerts = new ArrayList<>();
         if (user.isRainAlertEnabled() && weather.isRainRisk()) {
-            alerts.add("비·우산");
+            alerts.add("비·눈 대비");
         }
         if (user.isTemperatureAlertEnabled() && weather.isTemperatureRisk()) {
-            alerts.add(parseTemperature(weather) >= 30 ? "폭염" : "한파");
+            alerts.add("기온 주의");
         }
         if (user.isAirQualityAlertEnabled() && weather.isAirQualityRisk()) {
             alerts.add("대기질");
         }
         if (user.isWindAlertEnabled() && weather.isWindRisk()) {
             alerts.add("강풍");
-        }
-        if (weather.isOfficialWarningRisk()) {
-            alerts.add(weather.getWeatherWarningTitle());
         }
         if (weather.isUvRisk()) {
             alerts.add("자외선");
@@ -84,14 +99,6 @@ public class SmartWeatherAlertScheduler {
             alerts.add("꽃가루");
         }
         return alerts;
-    }
-
-    private int parseTemperature(WeatherDto weather) {
-        try {
-            return Integer.parseInt(weather.getTmp());
-        } catch (NumberFormatException ignored) {
-            return 20;
-        }
     }
 
     private WeatherPeriod currentPeriod() {

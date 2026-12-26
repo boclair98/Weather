@@ -30,7 +30,8 @@ class WeatherServicePlannerTest {
                 mock(WeatherSafetyService.class),
                 new ExternalApiGuard(
                         new SimpleMeterRegistry(), Runnable::run, java.time.Duration.ofSeconds(1)
-                )
+                ),
+                TestProviderReads.direct()
         );
         ReflectionTestUtils.setField(service, "apiKey", "test-key");
         ReflectionTestUtils.setField(service, "baseUrl", "https://weather.example.test");
@@ -54,6 +55,7 @@ class WeatherServicePlannerTest {
         WeatherService service = service(restTemplate);
 
         service.getPlannerDailyWeatherList(60, 127, "서울시청");
+        ((com.github.benmanes.caffeine.cache.Cache<?, ?>) ReflectionTestUtils.getField(service, "issues")).invalidateAll();
         List<DailyWeatherDto> fallback = service.getPlannerDailyWeatherList(60, 127, "서울시청");
 
         ForecastProvenanceDto provenance = ForecastProvenanceDto.from(fallback);
@@ -84,13 +86,32 @@ class WeatherServicePlannerTest {
         assertThat(provenance.qualityStatus()).isEqualTo("PARTIAL");
     }
 
+    @Test
+    void emptySuccessfulPayloadNeverDisplacesGoodDataAndRecoversOnNextRead() {
+        RestTemplate client = mock(RestTemplate.class);
+        String empty = new JSONObject().put("response", new JSONObject()
+                .put("header", new JSONObject().put("resultCode", "00"))
+                .put("body", new JSONObject().put("items", new JSONObject().put("item", new JSONArray())))).toString();
+        org.mockito.Mockito.when(client.getForObject(org.mockito.ArgumentMatchers.any(URI.class), org.mockito.ArgumentMatchers.eq(String.class)))
+                .thenAnswer(call -> KmaForecastFixture.forRequest(call.getArgument(0), forecastResponse()))
+                .thenReturn(empty, empty)
+                .thenAnswer(call -> KmaForecastFixture.forRequest(call.getArgument(0), forecastResponse()));
+        WeatherService service = service(client);
+        var initial = service.getPlannerDailyWeatherList(60, 127, "서울");
+        assertThat(ForecastProvenanceDto.from(initial).fallback()).isFalse();
+        ((com.github.benmanes.caffeine.cache.Cache<?, ?>) ReflectionTestUtils.getField(service, "issues")).invalidateAll();
+        assertThat(ForecastProvenanceDto.from(service.getPlannerDailyWeatherList(60, 127, "서울")).fallback()).isTrue();
+        assertThat(ForecastProvenanceDto.from(service.getPlannerDailyWeatherList(60, 127, "서울")).fallback()).isFalse();
+    }
+
     private WeatherService service(RestTemplate restTemplate) {
         WeatherService service = new WeatherService(
                 restTemplate,
                 mock(WeatherSafetyService.class),
                 new ExternalApiGuard(
                         new SimpleMeterRegistry(), Runnable::run, java.time.Duration.ofSeconds(1)
-                )
+                ),
+                TestProviderReads.direct()
         );
         ReflectionTestUtils.setField(service, "apiKey", "test-key");
         ReflectionTestUtils.setField(service, "baseUrl", "https://weather.example.test");
@@ -98,7 +119,7 @@ class WeatherServicePlannerTest {
     }
 
     @Test
-    void plannerResultAndSourceUseDifferentCacheLocks() throws NoSuchMethodException {
+    void cachesSharedRawForecastInsteadOfNestingPlannerLocks() throws NoSuchMethodException {
         Cacheable plannerCache = WeatherPlannerService.class
                 .getMethod(
                         "getPlanner", int.class, int.class, String.class,
@@ -112,8 +133,8 @@ class WeatherServicePlannerTest {
                 .getMethod("getPlannerDailyWeatherList", int.class, int.class, String.class)
                 .getAnnotation(Cacheable.class);
 
-        assertThat(plannerCache.cacheNames()).containsExactly("weather");
-        assertThat(sourceCache.cacheNames()).containsExactly("plannerSource");
+        assertThat(plannerCache).isNull();
+        assertThat(sourceCache).isNull();
     }
 
     private String forecastResponse() {
@@ -123,8 +144,8 @@ class WeatherServicePlannerTest {
     private String forecastResponse(boolean includeWind) {
         JSONArray items = new JSONArray();
         for (int offset = 0; offset <= 2; offset++) {
-            String date = LocalDate.now().plusDays(offset).format(DateTimeFormatter.BASIC_ISO_DATE);
-            for (String time : List.of("0900", "1500", "2100")) {
+            String date = LocalDate.now(java.time.ZoneId.of("Asia/Seoul")).plusDays(offset).format(DateTimeFormatter.BASIC_ISO_DATE);
+            for (String time : List.of("0900", "1200", "2100")) {
                 items.put(item(date, time, "SKY", "1"));
                 items.put(item(date, time, "PTY", "0"));
                 items.put(item(date, time, "TMP", String.valueOf(20 + offset)));
@@ -163,7 +184,7 @@ class WeatherServicePlannerTest {
         @SuppressWarnings("unchecked")
         public <T> T getForObject(URI url, Class<T> responseType) {
             requests.incrementAndGet();
-            return (T) response;
+            return (T) KmaForecastFixture.forRequest(url, response);
         }
 
         private int requestCount() {
@@ -185,7 +206,7 @@ class WeatherServicePlannerTest {
             if (requests.incrementAndGet() > 1) {
                 throw new IllegalStateException("provider unavailable");
             }
-            return (T) response;
+            return (T) KmaForecastFixture.forRequest(url, response);
         }
 
         private int requestCount() {

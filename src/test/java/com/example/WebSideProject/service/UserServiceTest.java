@@ -151,7 +151,7 @@ class UserServiceTest {
         verify(challenges).save(challengeCaptor.capture());
         EmailVerificationChallenge challenge = challengeCaptor.getValue();
         ArgumentCaptor<String> codeCaptor = ArgumentCaptor.forClass(String.class);
-        verify(mail).sendEmailVerificationMail(eq("first@example.com"), codeCaptor.capture());
+        verify(mail).sendEmailVerificationMail(any(), eq("first@example.com"), codeCaptor.capture());
         when(challenges.findFirstByOwnerIdAndEmailOrderByCreatedAtDesc(challenge.getOwnerId(), "first@example.com"))
                 .thenReturn(Optional.of(challenge));
         verification.confirmCode(null, "first@example.com", codeCaptor.getValue());
@@ -206,8 +206,8 @@ class UserServiceTest {
                 .nx(60)
                 .ny(127)
                 .build();
-        when(repository.findFirstByOwnerIdOrderByIdAsc("validated-user"))
-                .thenReturn(Optional.of(existing));
+        when(repository.findOwnedForManagement(eq("validated-user"), any()))
+                .thenReturn(java.util.List.of(existing));
         when(verificationService.consumeVerifiedEmail(
                 eq("validated-user"), eq("verification-token"), eq("second@example.com")))
                 .thenReturn("second@example.com");
@@ -232,8 +232,7 @@ class UserServiceTest {
                 .nx(60)
                 .ny(127)
                 .build();
-        when(repository.findFirstByOwnerIdOrderByIdAsc("validated-user"))
-                .thenReturn(Optional.of(owned));
+        when(repository.lockAllOwned("validated-user")).thenReturn(java.util.List.of(owned));
 
         service.deleteCurrentData("validated-user");
 

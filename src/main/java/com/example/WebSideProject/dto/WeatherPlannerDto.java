@@ -24,16 +24,16 @@ public record WeatherPlannerDto(
         List<DayPlan> plans = forecasts.stream().map(DayPlan::from).toList();
         DayPlan recommended = plans.stream()
                 .filter(plan -> plan.bestPeriodScore() >= 0 && !"UNAVAILABLE".equals(plan.bestPeriod()))
-                .max(Comparator.comparingInt(DayPlan::averageScore))
+                .max(Comparator.comparingInt(DayPlan::bestPeriodScore))
                 .orElse(null);
         boolean complete = forecasts.stream().allMatch(daily -> List.of(
                 daily.morning(), daily.afternoon(), daily.evening()
         ).stream().allMatch(WeatherDto::hasCoreWeatherData));
         String headline = recommended == null
-                ? "예보 자료가 부족해 3일 일정을 비교할 수 없어요."
+                ? plans.stream().anyMatch(day -> day.averageScore() >= 0) ? "추천할 만한 대표 시간이 없어요." : "예보 자료가 부족해 3일 일정을 비교할 수 없어요."
                 : complete
-                    ? recommended.dayLabel() + " " + recommended.bestPeriodLabel() + "이 3일 중 가장 움직이기 좋아요."
-                    : "확인된 예보에서는 " + recommended.dayLabel() + " " + recommended.bestPeriodLabel() + "을 참고해 주세요.";
+                    ? recommended.dayLabel() + " " + recommended.bestPeriodLabel() + " · 대표 예보 중 외출 부담이 가장 적어요."
+                    : "확인된 예보에서는 " + recommended.dayLabel() + " " + recommended.bestPeriodLabel() + " 예보를 참고해 주세요.";
 
         return new WeatherPlannerDto(
                 locationName == null || locationName.isBlank() ? "선택 위치" : locationName,
@@ -49,12 +49,17 @@ public record WeatherPlannerDto(
     private static List<String> buildPackingChecklist(List<DailyWeatherDto> forecasts) {
         Set<String> items = new LinkedHashSet<>();
         for (DailyWeatherDto daily : forecasts) {
-            for (WeatherDto weather : List.of(daily.morning(), daily.afternoon(), daily.evening())) {
+            for (WeatherDto weather : daily.remainingWeather()) {
                 if (weather.isOfficialWarningRisk()) items.add("기상특보 확인");
-                if (weather.isRainRisk()) items.add("접이식 우산");
+                if (weather.isRainRisk()) items.add(weather.isWindRisk() ? "방수 겉옷" : "접이식 우산");
+                if ("2".equals(weather.getPty()) || "3".equals(weather.getPty())) items.add("미끄럼 방지 신발");
                 if (weather.isAirQualityRisk()) items.add("KF 마스크");
                 if (weather.isUvRisk()) items.add("선크림·모자");
-                if (weather.isTemperatureRisk()) items.add("물·체온 조절 용품");
+                if (weather.getWeatherWarningTitle() != null && weather.getWeatherWarningTitle().contains("한파")) {
+                    items.add("방한 겉옷·장갑");
+                } else if (weather.isTemperatureRisk()) {
+                    items.add(Integer.parseInt(weather.getTmp()) <= 5 ? "방한 겉옷·장갑" : "물·체온 조절 용품");
+                }
                 if (weather.isWindRisk()) items.add("바람에 안전한 소지품");
             }
         }
@@ -95,18 +100,27 @@ public record WeatherPlannerDto(
             boolean hasRecommendation = average >= 0 && daily.bestOutingScore() >= 0
                     && !"UNAVAILABLE".equals(daily.bestPeriod());
 
+            List<WeatherDto> remaining = daily.remainingWeather();
+            boolean uncertain = remaining.isEmpty() || remaining.stream().allMatch(point ->
+                    point.isFallbackData() || point.warningUnknown() || !point.hasCoreWeatherData());
+            boolean warning = remaining.stream().anyMatch(WeatherDto::isOfficialWarningRisk);
+            boolean caution = remaining.stream().anyMatch(point -> !point.canRecommend() && point.hasCoreWeatherData());
+            String label = average < 0 ? "자료 없음" : !hasRecommendation ? "추천 보류"
+                    : caution || warning ? "시간별 주의" : scoreLabel(average);
+            String risk = warning ? "HIGH" : average < 0 || uncertain ? "UNKNOWN"
+                    : !hasRecommendation ? "HIGH" : caution && average >= 80 ? "MEDIUM" : riskLevel(average);
             return new DayPlan(
                     daily.dayLabel(),
                     daily.forecastDate(),
                     average,
-                    scoreLabel(average),
-                    riskLevel(average),
+                    label,
+                    risk,
                     hasRecommendation ? daily.bestPeriod() : "UNAVAILABLE",
-                    hasRecommendation ? daily.bestPeriodLabel() : "자료 부족",
+                    daily.bestPeriodLabel(),
                     hasRecommendation ? daily.bestOutingScore() : -1,
                     temperatureRange,
                     daily.rainSummary(),
-                    keyAction(periods, daily)
+                    keyAction(remaining, daily)
             );
         }
 
@@ -140,6 +154,17 @@ public record WeatherPlannerDto(
             if (periods.stream().anyMatch(WeatherDto::isOfficialWarningRisk)) {
                 return "출발 전 공식 기상특보를 확인하세요.";
             }
+            if (periods.stream().noneMatch(WeatherDto::hasCoreWeatherData)
+                    && periods.stream().noneMatch(WeatherDto::hasTemperatureData)) {
+                return "예보 자료가 부족해요. 외출 전 최신 예보를 확인하세요.";
+            }
+            if (periods.stream().anyMatch(point -> List.of("2", "3").contains(
+                    point.getPty() == null ? "" : point.getPty()))) {
+                return "눈·빙판에 대비해 미끄럽지 않은 신발을 준비하세요.";
+            }
+            if (periods.stream().anyMatch(point -> point.isRainRisk() && point.isWindRisk())) {
+                return "비바람에 대비해 방수 겉옷을 준비하세요.";
+            }
             if (periods.stream().anyMatch(WeatherDto::isRainRisk)) {
                 if (daily.bestOutingScore() < 0 || "UNAVAILABLE".equals(daily.bestPeriod())) {
                     return "우산을 챙기고 출발 전 비 예보를 다시 확인하세요.";
@@ -166,9 +191,9 @@ public record WeatherPlannerDto(
                 return "시간대별 기온 차에 맞춰 겹쳐 입으세요.";
             }
             if (daily.bestOutingScore() < 0 || "UNAVAILABLE".equals(daily.bestPeriod())) {
-                return "예보 자료가 부족해 이동 전 기온과 강수를 다시 확인해 주세요.";
+                return "외출 전 예보와 기상특보를 다시 확인하세요.";
             }
-            return daily.bestPeriodLabel() + "을 중심으로 야외 일정을 잡아보세요.";
+            return daily.bestPeriodLabel() + " 예보를 확인해 보세요.";
         }
     }
 }

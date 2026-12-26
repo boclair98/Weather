@@ -40,6 +40,14 @@ public class WeatherMailHistory {
     @Column(nullable = false)
     private MailSendStatus status;
 
+    @Column(nullable = false)
+    private boolean deliveryUncertain;
+
+    /** Older images can still read the stored enum after a rollback. */
+    public MailSendStatus getStatus() {
+        return deliveryUncertain ? MailSendStatus.UNKNOWN : status;
+    }
+
     private String forecastDate;
 
     private String forecastTime;
@@ -63,10 +71,11 @@ public class WeatherMailHistory {
         this.userEmail = userEmail;
         this.locationName = locationName;
         this.period = period;
-        this.status = status;
+        this.deliveryUncertain = status == MailSendStatus.UNKNOWN;
+        this.status = deliveryUncertain ? MailSendStatus.FAILED : status;
         this.forecastDate = forecastDate;
         this.forecastTime = forecastTime;
         this.errorMessage = errorMessage;
-        this.sentAt = LocalDateTime.now();
+        this.sentAt = LocalDateTime.now(java.time.ZoneId.of("Asia/Seoul"));
     }
 }

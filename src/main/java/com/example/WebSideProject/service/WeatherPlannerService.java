@@ -10,7 +10,6 @@ import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.cache.Cache;
-import org.springframework.cache.annotation.Cacheable;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
@@ -35,13 +34,6 @@ public class WeatherPlannerService {
         this.meterRegistry = meterRegistry;
     }
 
-    @Cacheable(
-            cacheNames = "weather",
-            key = "'planner:' + #nx + ':' + #ny + ':' + (#locationName == null ? '' : #locationName)"
-                    + " + ':' + #ageGroup.name() + ':' + #gender.name()"
-                    + " + ':' + #temperatureSensitivity.name() + ':' + #activityType.name()",
-            sync = true
-    )
     public WeatherPlannerDto getPlanner(
             int nx,
             int ny,

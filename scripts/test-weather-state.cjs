@@ -6,21 +6,21 @@ const path = require('node:path');
 const vm = require('node:vm');
 const WeatherLetter = require('../src/main/resources/static/weather-letter.js');
 
-const html = fs.readFileSync(path.join(__dirname, '../src/main/resources/templates/index.html'), 'utf8');
-const loaderNames = ['loadWeatherPreview', 'loadCurrentWeather', 'loadHourlyForecast', 'loadWeatherPlanner', 'loadWeatherDecision'];
+const appSource = fs.readFileSync(path.join(__dirname, '../src/main/resources/static/weather-app.js'), 'utf8');
+const loaderNames = ['loadWeatherPreview', 'loadDailyForecast', 'loadCurrentWeather', 'loadHourlyForecast', 'loadWeatherPlanner', 'loadWeatherDecision'];
 const loaders = loaderNames.map((name) => {
-    const match = html.match(new RegExp(`    async function ${name}\\([^]*?(?=\\r?\\n    (?:async )?function )`));
+    const match = appSource.match(new RegExp(`    async function ${name}\\([^]*?(?=\\r?\\n    (?:async )?function )`));
     assert.ok(match, `Missing production loader: ${name}`);
     return match[0];
 }).join('\n');
-const renderLetter = html.match(/    function renderWeatherLetter\([^]*?(?=\r?\n    (?:async )?function )/);
+const renderLetter = appSource.match(/    function renderWeatherLetter\([^]*?(?=\r?\n    (?:async )?function )/);
 assert.ok(renderLetter, 'Missing production weather-letter renderer');
-const advancedToggle = html.match(/    advancedWeatherTools\?\.addEventListener\("toggle", \(\) => \{[^]*?\r?\n    \}\);/);
+const advancedToggle = appSource.match(/    advancedWeatherTools\?\.addEventListener\("toggle", \(\) => \{[^]*?\r?\n    \}\);/);
 assert.ok(advancedToggle, 'Missing production advanced-tools toggle listener');
 
 function element() {
     return {
-        hidden: false, disabled: false, textContent: '', innerHTML: '', value: 'NONE',
+        checkValidity() {return true;}, hidden: false, disabled: false, textContent: '', innerHTML: '', value: 'NONE',
         dataset: {}, attributes: {}, open: false, listeners: new Map(),
         classList: {add() {}, remove() {}},
         setAttribute(name, value) { this.attributes[name] = value; },
@@ -40,6 +40,11 @@ function harness() {
     const aborted = [];
     const ctx = {
         URLSearchParams, Date, Map, WeatherLetter,
+        WeatherWorkspace: require('../src/main/resources/static/weather-workspace.js'),
+        localDateValue: offset => require('../src/main/resources/static/weather-workspace.js').koreaDate(offset),
+        firstExpectedHour: () => 0, updateOverview(){}, updateScheduleNote(){}, loadWarnings(){}, invalidateRoute(){},
+        routeOrigin:element(),previewPeriod: "MORNING",
+        invalidateDecision(){ctx.weatherDecisionData=null;ctx.addDecisionCalendar.disabled=true;},
         selectedLocation: null, forecastDayOffset: 0, weatherLoadVersion: 0,
         dailyForecast: null, currentObservation: null, weatherPlannerData: null,
         weatherDecisionData: null, goOutWindowData: null, hourlyForecastHours: [], hourlyForecastExpanded: false,
@@ -126,7 +131,7 @@ async function run() {
         const oldLoad = h.ctx.loadWeatherPreview(first);
         h.ctx.selectedLocation = second;
         const newLoad = h.ctx.loadWeatherPreview(second);
-        const current = {id: 'second-current', temperature: 22};
+        const current = {id: 'second-current', temperature: 22, observedAt:new Date().toISOString()};
         h.take('current', second.locationName).resolve(current);
         const latest = forecast('second-daily');
         h.take('daily', second.locationName).resolve(latest);
@@ -292,7 +297,7 @@ async function run() {
             await flush();
             assert.equal(h.nodes.get('weatherLetterHeadline').textContent, '예보 자료를 불러오지 못했어요');
             assert.equal(h.nodes.get('weatherLetterRange').textContent, '기온 자료 없음');
-            assert.equal(h.nodes.get('weatherLetterRain').textContent, '강수 자료 없음');
+            assert.equal(h.nodes.get('weatherLetterRain').textContent, '시간별 강수확률 자료 없음');
             assert.equal(h.nodes.get('weatherLetterAir').textContent, '측정 자료 없음');
         }
     });
@@ -308,7 +313,7 @@ async function run() {
         await flush();
         assert.equal(h.ctx.dailyForecast, daily);
         assert.match(h.nodes.get('weatherLetterRange').textContent, /17°C/);
-        assert.equal(h.nodes.get('weatherLetterRain').textContent, '최대 30%');
+        assert.equal(h.nodes.get('weatherLetterRain').textContent, '시간별 강수확률 자료 없음');
         assert.equal(h.nodes.get('weatherLetterAir').textContent, '보통');
     });
 
@@ -322,7 +327,7 @@ async function run() {
         await loading;
         assert.equal(h.ctx.hourlyForecastHours.length, 1);
         assert.match(h.nodes.get('weatherLetterRange').textContent, /21°C/);
-        assert.equal(h.nodes.get('weatherLetterRain').textContent, '최대 70%');
+        assert.equal(h.nodes.get('weatherLetterRain').textContent, '확인한 시각만 · 강수확률 최대 70%');
         assert.match(h.nodes.get('weatherLetterHeadline').textContent, /18:00/);
     });
 }

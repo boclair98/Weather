@@ -61,7 +61,8 @@ class DailyWeatherDtoTest {
         DailyWeatherDto tomorrow = DailyWeatherDto.from(
                 morning, afternoon, evening, "내일", "20261024", utcClock);
 
-        assertThat(today.bestPeriod()).isEqualTo("EVENING");
+        assertThat(today.bestPeriod()).isEqualTo("UNAVAILABLE");
+        assertThat(today.bestPeriodLabel()).isEqualTo("추천 보류");
         assertThat(tomorrow.bestPeriod()).isEqualTo("MORNING");
     }
 
@@ -97,7 +98,7 @@ class DailyWeatherDtoTest {
     @Test
     void recommendsACompletePeriodInsteadOfAnIncompleteSunnyLookingPeriod() {
         WeatherDto missing = WeatherDto.builder().tmp("24").sky("1").build();
-        WeatherDto complete = weather("19", "80", "1", "4");
+        WeatherDto complete = weather("19", "40", "0", "4");
 
         DailyWeatherDto daily = DailyWeatherDto.fromAtHour(missing, complete, missing, 8);
 

@@ -911,20 +911,28 @@ body[data-weather-theme="rain"] #mainContent .weather-rain-lines {
 }
 
 #mainContent .saved-location {
-    padding-right: 5px;
+    max-width: 100%;
+    padding: 0;
+    gap: 0;
+    border-radius: 15px;
 }
 
 #mainContent .saved-location .favorite-location {
-    min-height: auto;
-    padding: 0;
+    min-height: 44px;
+    min-width: 0;
+    padding: 6px 4px 6px 12px;
+    overflow-wrap: anywhere;
+    word-break: keep-all;
     border: 0;
     background: transparent;
 }
 
 #mainContent .saved-location-remove {
+    flex: 0 0 44px;
     display: grid;
-    width: 30px;
-    height: 30px;
+    width: 44px;
+    height: 44px;
+    font-size: 18px;
     padding: 0;
     border: 0;
     border-radius: 50%;
@@ -1690,16 +1698,6 @@ body[data-theme="dark"] #mainContent .share-weather {
     display: none;
 }
 
-@supports (content-visibility: auto) {
-    #mainContent .secondary-insights,
-    #mainContent .advanced-tools,
-    #mainContent .subscribe-drawer,
-    #mainContent .manager-drawer,
-    #mainContent .site-footer {
-        content-visibility: auto;
-        contain-intrinsic-size: auto 620px;
-    }
-}
 
 #mainContent .hourly-item {
     display: grid;
@@ -1810,7 +1808,7 @@ body[data-theme="dark"] #mainContent .share-weather {
     position: relative;
     z-index: 1;
     display: grid;
-    grid-auto-columns: minmax(14px, 1fr);
+    grid-auto-columns: minmax(0, 1fr);
     grid-auto-flow: column;
     align-items: end;
     gap: 4px;
@@ -1821,7 +1819,7 @@ body[data-theme="dark"] #mainContent .share-weather {
 
 #mainContent .go-out-window-bar {
     display: block;
-    min-width: 7px;
+    min-width: 0;
     height: var(--window-score);
     min-height: 7px;
     border-radius: 999px 999px 3px 3px;

@@ -1,10 +1,17 @@
-# 기관 연계 API 계약
+# 날씨한편 웹·구독·기관 연계 API 계약
 
-> **이번 계약 보완은 로컬 미배포 작업본입니다. 운영 반영 전 전체 검증이 필요합니다.** 기존 운영 URL의 응답이 아래 변경과 동일하다고 가정하지 마세요. 이 문서의 검증 목록은 실행 방법이며 성공 결과를 의미하지 않습니다.
+2026-12-27 구현 기준. [검증 환경과 결과](RELEASE-20261227.md), [개인정보 처리 범위](PRIVACY.md), [장애 대응](OPERATIONS.md)을 함께 확인합니다. 요청과 응답 시각은 한국 현지 날짜 기준입니다. 오프셋이 있는 시각과 UTC 시각은 한국 시간으로 변환합니다.
+
+## 지역 선택과 기상특보
+
+- `GET /api/locations/search?query=대전%20유성구`의 목록은 행정구역 정확 일치를 우선합니다. `kind`는 `REGION`·`ADDRESS`·`STATION`·`PLACE`이며, `partial`은 일부 검색 경로 실패, `localFallback`은 내장 목록 사용입니다. `choiceId`는 목록에서 사용자가 선택한 장소를 다음 요청의 검색 결과와 대조할 때만 씁니다. 계정 권한을 나타내지 않습니다.
+- `GET /api/weather/warnings?locationName=대전광역시%20유성구`와 일별 자료의 `warningReport`를 함께 사용합니다. `region`은 요청 지역, `fetchedAt`은 조회, `bulletinAt`은 발표문, `referenceAt`은 현황 기준 시각입니다. `alerts[]`는 특보명·발표 구역과 확인 여부, `announcedAt`·`effectiveAt`·`appliesFrom`·`endsAt`을 구분합니다. 미확인 시각은 비워 두며 종료 미확인은 임의로 잘라내지 않습니다.
+- `ACTIVE`는 적용 중인 특보가 확인된 상태, `SCHEDULED`는 발효 예정, `CHECK_AREA`는 세부 구역 확인 필요, `NONE`은 확인한 자료에 해당 지역 특보 없음입니다. `UNKNOWN_REGION`은 지역 특정 실패, `UNAVAILABLE`은 조회·해석 실패 또는 불완전한 원천입니다. 일부 확인한 특보가 함께 올 수 있습니다. [공식 상세](https://www.weather.go.kr/w/special-report/overall.do)와 [특보 구역](https://www.weather.go.kr/w/forecast/guide/wrn-area.do)을 우선합니다.
+- `GET /api/routes/briefing`은 출발·목적지 검색어 `originQuery`·`destinationQuery`와 각 선택 ID `originChoice`·`destinationChoice`, `targetDate`·`departureTime`·`durationMinutes`를 받습니다. 모호하거나 변경된 결과는 재선택합니다. 사용자가 입력한 1~1440분 또는 권한이 있는 경우 자동차 경로 예상 시간을 사용합니다. 오늘부터 모레까지 출발·도착 지점의 예보이며 이동 중 전체 경로의 실황을 보장하지 않습니다.
 
 ## 설명 가능한 맞춤 날씨 필드
 
-`GET /api/weather/daily`의 각 시간대 날씨와 관련 브리핑 응답은 다음 파생 필드를 포함합니다. 기존 필드명은 유지하며, 로컬 변경에서 결측 상태를 명시적으로 확장합니다. 숫자가 항상 존재한다고 가정한 소비자는 아래 `null`·`-1`·`UNAVAILABLE` 처리를 먼저 반영해야 합니다.
+`GET /api/weather/daily`의 각 시간대 날씨와 관련 브리핑 응답은 다음 파생 필드를 포함합니다. 기존 필드명은 유지하며, 결측 상태를 명시적으로 확장합니다. 숫자가 항상 존재한다고 가정한 소비자는 아래 `null`·`-1`·`UNAVAILABLE` 처리를 먼저 반영해야 합니다.
 
 | 필드 | 타입 | 의미 |
 | --- | --- | --- |
@@ -20,6 +27,10 @@
 일별 비교 대상 시간대 중 기온·강수확률·강수형태·습도·풍속·하늘상태의 필수 자료를 갖춘 항목이 없으면 `bestPeriod: "UNAVAILABLE"`, `bestPeriodLabel: "자료 부족"`, `bestOutingScore: -1`을 반환합니다. 유효한 최적 시간대나 `-1점`으로 보여주지 말고 비교 자료가 부족하다고 안내해야 합니다. 원래 문자열형인 `WeatherDto`의 누락 측정값은 `"-"` 표기를 유지합니다.
 
 활동 목적은 `DAILY`, `COMMUTE`, `OUTDOOR`, `FORMAL`, 체감 성향은 `NONE`, `COLD`, `HEAT`입니다. 기본값은 각각 `DAILY`, `NONE`입니다.
+
+- 한 시각의 `outingScore`는 그 시각의 위험 요소를 반영합니다. `holdReason`에 사유가 있으면 비교값이 있더라도 외출을 권하지 않습니다. 특보 적용 구간, 특보 미확인, 과거 자료 사용, 강한 추위·더위·바람, 강수, 관측 가능한 나쁜 대기질과 여러 위험을 함께 봅니다. 수치와 경계는 제품 내 비교용입니다.
+- 일별 요약은 남은 대표 시각 중 권할 수 있는 시각만 고릅니다. 자료는 있지만 모두 보류하면 `bestPeriodLabel`은 `추천 보류`, `bestPeriod`는 `UNAVAILABLE`, `bestOutingScore`는 -1입니다. 플래너의 `averageScore`는 계산 가능한 아침·점심·저녁 대표 예보 점수의 평균, `bestPeriodScore`는 권할 수 있는 대표 시각 한 곳의 값입니다.
+- `GET /api/weather/decision-window`는 희망일·시각과 전후 허용 분, 활동 시간 전체를 비교합니다. 중간 정시가 누락된 후보를 제외하고 걸치는 시간별 점수 중 최저값을 씁니다. 후보 기온은 시작 시각에 대응한 예보, 강수확률과 풍속은 구간 최댓값입니다. 적합한 후보가 없으면 `recommendedStart`와 `recommendedEnd`는 null, `recommendedScore`는 -1입니다. 희망 시각이나 조건을 고치면 이전 캘린더 결과는 무효입니다.
 
 ## `GET /api/weather/current`
 
@@ -40,6 +51,8 @@ GET /api/weather/current?nx=61&ny=125&locationName=강남역
 | `pm10Value`, `pm25Value` | 에어코리아 1시간 농도. 결측·장비점검은 `"-"` |
 | `pm10Grade`, `pm25Grade` | 해당 농도와 같은 1시간 등급(`pm10Grade1h`/`pm25Grade1h`). 1~4; 원천에 없으면 빈 문자열. 24시간 등급을 대체 사용하지 않음 |
 | `airQualityObservedAt` | 측정소 관측시각, `+09:00` 오프셋 포함. 없으면 `"-"` |
+| `airQualityStation` | 원천 측정소 이름, 확인할 수 없으면 `"-"` |
+| `airQualityStatus` | `CURRENT`, `PARTIAL`, `DELAYED`(2시간 초과), `UNKNOWN_TIME`, `OBSERVATION_ONLY`(다른 날짜에 현재 관측을 참고), `UNAVAILABLE`. 시각 미확인·지연 또는 다른 날의 관측으로 해당 예보 시각의 대기질을 단정하지 않음 |
 | `airQualityStationBasis` | `LOCATION_MATCH`: 지역명 일치 측정소, `REGIONAL_REFERENCE`: 지역 대표 측정소, `UNAVAILABLE`: 확인 불가. 물리적 최단거리 측정소라는 뜻은 아님 |
 
 값과 등급은 독립적으로 누락될 수 있습니다. 등급을 농도에서 임의 추정하거나 일부 '좋음'만으로 전체 공기질을 좋다고 표시하지 않습니다. 한 항목의 확인된 나쁨 경고는 다른 항목의 누락 때문에 지우지 않습니다. 원천 필드 구분은 [공공데이터포털 에어코리아 API 명세](https://www.data.go.kr/data/15073861/openapi.do)를 따릅니다.
@@ -54,11 +67,11 @@ GET /api/weather/hourly?nx=61&ny=125&locationName=강남역&dayOffset=0
 
 | 필드 | 타입·결측 계약 |
 | --- | --- |
-| `minimumTemperature`, `maximumTemperature` | 정수 또는 `null` |
+| `minimumTemperature`, `maximumTemperature` | 반환한 시간들에서 확인된 기온 범위, 정수 또는 `null`. 하루 최저·최고는 일별 DTO의 `tmn`·`tmx`를 사용. 이전 회차로 보충 시 `rangeSource`에 항목·발표·조회 시각 제공 |
 | `maximumPrecipitationProbability` | 정수 또는 `null` |
 | `hours[].temperature`, `hours[].precipitationProbability`, `hours[].humidity` | 정수 또는 `null` |
 | `hours[].windSpeed` | 숫자 또는 `null` |
-| `hours[].sky`, `hours[].precipitation` | 상태 문구; 원천 누락이면 `자료 없음` |
+| `hours[].sky`, `hours[].precipitation`, `hours[].condition` | 하늘 상태, 강수 형태, 두 상태를 합친 설명. 강수 형태가 확인된 경우 흐림만 표시하지 않음 |
 | `provenance` | 원천 출처·예보 발표·자료 조회 시각·완전성·fallback 여부 |
 
 `null`은 자료가 없다는 뜻입니다. 0°C·0%·무풍·맑음으로 대체해서는 안 됩니다. 실제 0값은 유효한 자료이므로 일반적인 falsy 판정과 구별해야 합니다. 일부 시간의 강수확률이 없으면 확인된 값만 요약하되 모든 시간의 최대값인 것처럼 표시하거나 비가 오지 않는다고 판단하지 않습니다.
@@ -73,11 +86,13 @@ GET /api/weather/hourly?nx=61&ny=125&locationName=강남역&dayOffset=0
 
 ## 날씨 편지의 표현 계약
 
+로그인 전에도 `GET /api/weather/mail-preview`에 `nx`, `ny`, `locationName`, `dayOffset`과 활동·체감 선호를 보내 선택 지역의 `WeatherMailBriefingDto`를 확인합니다. 이 API는 구독·메일 전송을 하지 않습니다. 미리보기와 실제 날씨 메일 모두 섭씨를 사용합니다. 대표 예보와 시간별 예보가 다른 발표 회차인 것으로 확인되면 합치지 않습니다.
+
 웹의 `weather-letter.js`와 메일의 `WeatherMailBriefingDto`는 기존 DTO에서 한 문장·기온·강수·공기질을 편집하며 모델 요청이나 새 뉴스 API를 사용하지 않습니다. 메일은 대표 예보와 `forecastDate`가 같은 시간별 자료만 결합하고 발송 분 이후 최대 6개를 시간순으로 표시합니다. 지난 시각의 대표 예보에 비가 있었다는 이유로 앞으로 우산이 필요하다는 헤드라인을 만들지 않습니다. 대표 예보의 기준시각은 그대로 표시합니다.
 
 메일 날짜에 따라 오늘·내일·모레 표현을 구분합니다. 실제 내일 예보가 없으면 내일 변화 내용을 생성하지 않습니다. 예보 유효시각, 원천 발표시각, 애플리케이션 조회시각을 구분하며 원천의 `Instant`·오프셋 시각은 KST로 표시합니다. 시간별 조회 실패는 확인된 대표 예보를 지우지 않고 해당 부분만 이용 불가로 안내합니다. 메일은 표·인라인 스타일의 HTML과 일반 텍스트를 `multipart/alternative`로 구성합니다.
 
-웹은 관측·일별·시간별 요청을 독립적으로 처리합니다. 지역/날짜가 변경되면 요청을 취소하고 응답 버전과 지역을 확인해 이전 결과·오류·로딩 종료가 현재 화면을 덮지 않게 합니다. 상세 플래너는 펼친 뒤 조회하며, 같은 지역의 유효 결과를 재사용합니다. 이 동작은 프런트엔드의 상태 처리 계약이며 새로운 API 엔드포인트를 추가하지 않습니다.
+웹은 관측·일별·시간별 요청을 독립적으로 처리합니다. 지역/날짜가 변경되면 요청을 취소하고 응답 버전과 지역을 확인해 이전 결과·오류·로딩 종료가 현재 화면을 덮지 않게 합니다. 상세 플래너는 펼친 뒤 조회하며, 같은 지역의 유효 결과를 재사용합니다. 원천 실패 시 실패한 영역에서 다시 시도할 수 있습니다.
 
 ## `GET /api/v1/weather/briefing`
 
@@ -105,9 +120,13 @@ X-Request-Id: 요청 추적 ID
 
 ## 품질 의미
 
-- `VERIFIED`: 핵심 예보 필드 완전성 90% 이상이며 마지막 정상자료 fallback이 아님
-- `PARTIAL`: 완전성 70~89%
-- `DEGRADED`: 완전성 70% 미만 또는 원천 장애로 마지막 정상자료 제공
+기온·하늘·강수 형태·강수확률·습도·풍속 6개 필드를 셉니다. 기관용 대표 시각 집계는 전달한 대표 시각 수, 시간별 응답은 첫 정시부터 마지막 정시까지의 시각 수(중간 누락 포함), 출발 비교는 비교 구간에 필요한 정시 수에 6을 곱해 분모로 씁니다. `completenessPercent`가 100이어도 관측·대기질·특보 유무, 예보의 적중률이나 하루 전체 시각 확보를 뜻하지 않습니다.
+
+| qualityStatus | 기관용 대표 시각 집계 | 시간별·출발 비교 |
+| --- | --- | --- |
+| `VERIFIED` | 90% 이상 | 100% |
+| `PARTIAL` | 70~89% | 70~99% |
+| `DEGRADED` | 70% 미만 또는 이전 자료 | 70% 미만 또는 이전 자료 |
 
 방재·대피 판단은 이 서비스 단독 결과가 아니라 기상청 공식 특보와 기관 지침을 우선해야 합니다.
 
@@ -126,9 +145,15 @@ X-Request-Id: 요청 추적 ID
 }
 ```
 
-`PATCH /api/users/me/notifications`가 성공하면 저장된 시각과 사용 여부가 함께 반환됩니다. 발송 작업은 매분 해당 시각의 구독자만 조회하며, 같은 사용자·시간대는 한국 날짜마다 한 번만 claim하여 다중 인스턴스 환경의 중복 발송을 줄입니다.
+`PATCH /api/users/me/notifications`가 성공하면 저장된 시각과 사용 여부가 함께 반환됩니다. 매분 예약 시각부터 5분 뒤까지의 미처리 건을 확인합니다. 렌더링 이후 발송 직전 구독·일시정지·수신 정보·설정 시각을 검사하고 같은 사용자·시간대·한국 날짜에 한 번만 발송 권한을 확보합니다. 이미 전달됐을 수 있는 SMTP 실패는 재전송하지 않습니다.
 
 `GET /api/users/me/delivery`는 로그인한 계정의 구독만 조회하며, 다음 정기 메일 예정시각(`nextScheduledAt`, ISO 8601, `+09:00`), 시간대(`Asia/Seoul`), 최근 발송 시도 5건의 시각·성공 여부·위치를 반환합니다. 원문 이메일이나 내부 발송 오류 문구는 응답에 포함하지 않고 `Cache-Control: no-store`를 적용합니다. 스마트 위험 알림은 조건부로 발송되므로 다음 정기 메일 예정시각에 포함하지 않습니다.
+
+전달 이력의 `SUCCESS`는 SMTP 서버의 인수, `FAILED`는 확인된 실패, `UNKNOWN`은 전송 결과 미확인입니다. 발송 요청 수락과 실제 사서함 도착은 다릅니다.
+
+- `PATCH /api/users/me/pause?paused=true`로 일시정지하고 `false`로 정지된 수신만 다시 시작합니다. `DELETE /api/users/me/subscription`으로 해지한 구독은 일시정지 해제로 되살리지 않습니다.
+- 이전 `PATCH /api/users/resubscribe`도 로그인한 본인의 일시정지 주소만 재개합니다. 해지했다면 주소 인증과 동의가 포함된 구독 절차를 다시 거쳐야 합니다.
+- `DELETE /api/users/me/data`는 로그인한 소유자의 구독·발송 이력·인증 기록을 삭제합니다. 수신 메일 해지 링크의 GET은 확인 창만 열고 POST로 처리합니다.
 
 ## 로그인 이메일 소유권 인증
 
@@ -140,7 +165,7 @@ X-Request-Id: 요청 추적 ID
    { "email": "me@example.com" }
    ```
 
-   응답은 인증 대상 이메일과 만료시각을 반환합니다. 메일에는 링크 대신 6자리 숫자만 표시됩니다. 같은 로그인 계정은 보안을 위해 30초에 한 번만 재전송할 수 있습니다.
+   응답은 인증 대상 이메일과 만료시각을 반환합니다. `expiresAtKst`에 `+09:00` 오프셋을 포함합니다. 메일에는 링크 대신 6자리 숫자만 표시됩니다. 같은 로그인 계정은 보안을 위해 30초에 한 번만 재전송할 수 있습니다.
 
 2. 메일의 6자리 번호를 화면에 입력하고 `POST /api/users/email-verification/confirm`을 15분 안에 호출합니다.
 
@@ -156,13 +181,21 @@ X-Request-Id: 요청 추적 ID
    {
      "email": "me@example.com",
      "verificationCode": "042731",
+     "name": "날씨 구독",
+     "locationName": "서울특별시 중구",
+     "nx": 60,
+     "ny": 127,
      "privacyConsent": true
    }
    ```
 
-운영 구독 요청은 `email`과 `verificationCode`를 정확히 한 개씩 요구하고, 인증 챌린지의 이메일과 요청 이메일이 다르면 거부합니다. 인증번호는 서버에 SHA-256 해시로만 저장하고 구독에 사용한 즉시 폐기합니다. 이메일 인증 챌린지에는 `ownerId`가 함께 저장되므로 다른 로그인 계정이 번호를 재사용할 수 없습니다. 이미 발송된 구버전 링크를 처리하기 위해 `GET /api/users/email-verification/confirm?token=...`과 `verificationToken`은 호환 기간 동안만 유지합니다.
+운영 구독 요청은 `email`과 `verificationCode`를 정확히 한 개씩 요구하고, 인증 챌린지의 이메일과 요청 이메일이 다르면 거부합니다. 인증번호는 서버에 SHA-256 해시로만 저장하고 구독에 사용하면 즉시 재사용을 차단합니다. 만료 또는 사용 후 재전송 제한이 지난 요청은 10분 주기의 정리 대상입니다. 이메일 인증 챌린지에는 `ownerId`가 함께 저장되므로 다른 로그인 계정이 번호를 재사용할 수 없습니다. 이미 발송된 구버전 링크를 처리하기 위해 `GET /api/users/email-verification/confirm?token=...`과 `verificationToken`은 호환 기간 동안만 유지합니다.
 
-로컬 보완에서 새 번호의 해시는 `ownerId`·정규화한 이메일·6자리 번호를 함께 포함합니다. 확인과 구독 소비는 해당 소유자·이메일의 챌린지를 조회한 뒤 번호를 비교하며, 전역 코드 해시 검색을 하지 않습니다. 서로 다른 계정이 우연히 동일한 6자리 번호를 받아도 서로의 챌린지를 승인할 수 없습니다. 개발 모드의 익명 소유자도 요청과 구독 소비에서 같은 정규화 이메일 기반 소유자를 사용합니다. 이미 발급된 구버전 번호의 호환 비교도 계정·이메일 범위 및 기존 만료·시도횟수 제한을 유지합니다. 구버전 GET 링크 경로에 6자리 번호를 넣어서 인증하는 것은 허용하지 않습니다.
+새 번호의 해시는 `ownerId`·정규화한 이메일·6자리 번호를 함께 포함합니다. 확인과 구독 소비는 해당 소유자·이메일의 챌린지를 조회한 뒤 번호를 비교하며, 전역 코드 해시 검색을 하지 않습니다. 서로 다른 계정이 우연히 동일한 6자리 번호를 받아도 서로의 챌린지를 승인할 수 없습니다. 개발 모드의 익명 소유자도 요청과 구독 소비에서 같은 정규화 이메일 기반 소유자를 사용합니다. 이미 발급된 구버전 번호의 호환 비교도 계정·이메일 범위 및 기존 만료·시도횟수 제한을 유지합니다. 구버전 GET 링크 경로에 6자리 번호를 넣어서 인증하는 것은 허용하지 않습니다.
+
+### 신청 중 새로고침
+
+`GET /api/users/me/verification`은 로그인한 소유자의 미사용·미만료 요청만 조회한다. 인증할 주소와 만료 시각을 반환하고 번호·해시·소유자 식별자를 반환하지 않는다. 요청이 없거나 입력 제한에 도달했으면 204다. `DELETE /api/users/me/verification`은 신청 전 인증 요청을 삭제한다. 두 작업 모두 로그인과 소유자 구분이 필수다. 조회만으로 메일을 보내거나 인증·구독이 완료되지 않는다.
 
 ## 로컬 검증 체크리스트
 

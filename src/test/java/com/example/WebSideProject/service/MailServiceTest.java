@@ -1,6 +1,8 @@
 package com.example.WebSideProject.service;
 
 import com.example.WebSideProject.dto.WeatherDto;
+import com.example.WebSideProject.Enum.WeatherPeriod;
+import java.time.LocalDateTime;
 import com.example.WebSideProject.entity.User;
 import jakarta.mail.Session;
 import jakarta.mail.Part;
@@ -38,7 +40,9 @@ class MailServiceTest {
         resolver.setCharacterEncoding("UTF-8");
         SpringTemplateEngine engine = new SpringTemplateEngine();
         engine.setTemplateResolver(resolver);
-        MailService service = new MailService(sender, engine, histories, weatherService);
+        MailDispatchGate gate = mock(MailDispatchGate.class);
+        when(gate.claim(any(), any())).thenReturn(true);
+        MailService service = new MailService(sender, engine, histories, weatherService, gate);
         ReflectionTestUtils.setField(service, "appBaseUrl", "https://weather.coders.kr");
         ReflectionTestUtils.setField(service, "clock", Clock.fixed(Instant.parse("2026-10-23T05:30:00Z"), ZoneOffset.UTC));
         User user = User.builder().email("preview@example.com").name("미리보기").locationName("강남역").nx(61).ny(125).build();
@@ -82,7 +86,9 @@ class MailServiceTest {
         WeatherMailHistoryService histories = mock(WeatherMailHistoryService.class);
         SpringTemplateEngine engine = mock(SpringTemplateEngine.class);
         when(engine.process(eq("weather-mail"), any(org.thymeleaf.context.IContext.class))).thenReturn("<p>확인된 예보</p>");
-        MailService service = new MailService(sender, engine, histories, weatherService);
+        MailDispatchGate gate = mock(MailDispatchGate.class);
+        when(gate.claim(any(), any())).thenReturn(true);
+        MailService service = new MailService(sender, engine, histories, weatherService, gate);
         ReflectionTestUtils.setField(service, "appBaseUrl", "https://weather.coders.kr");
         ReflectionTestUtils.setField(service, "clock", Clock.fixed(Instant.parse("2026-10-23T05:30:00Z"), ZoneOffset.UTC));
         User user = User.builder().email("preview@example.com").name("미리보기").locationName("강남역").nx(61).ny(125).build();
@@ -92,6 +98,108 @@ class MailServiceTest {
 
         verify(sender).send(any(MimeMessage.class));
         verify(histories).recordSuccess(user, weather);
+    }
+
+    @Test
+    void skipsObsoleteVerificationAndChecksTheCurrentIdAtDispatch() {
+        var sender = mock(JavaMailSender.class);
+        when(sender.createMimeMessage()).thenAnswer(i -> new MimeMessage(Session.getInstance(new Properties())));
+        var engine = mock(SpringTemplateEngine.class);
+        when(engine.process(eq("email-verification-mail"), any(org.thymeleaf.context.IContext.class))).thenReturn("확인");
+        var gate = mock(MailDispatchGate.class);
+        var service = new MailService(sender, engine, mock(WeatherMailHistoryService.class), mock(WeatherService.class), gate);
+        when(gate.verificationPending(2L, "new@example.test")).thenReturn(true);
+        service.sendEmailVerificationMail(1L, "old@example.test", "012345");
+        verify(sender, never()).send(any(MimeMessage.class));
+        service.sendEmailVerificationMail(2L, "new@example.test", "012345");
+        verify(sender).send(any(MimeMessage.class));
+    }
+
+    @Test
+    void retriesPreparationBeforeClaimAndNeverConfirmsOrResendsAfterAmbiguousTransport() {
+        var sender = mock(JavaMailSender.class);
+        when(sender.createMimeMessage()).thenAnswer(i -> new MimeMessage(Session.getInstance(new Properties())));
+        doThrow(new org.springframework.mail.MailSendException("reply lost")).when(sender).send(any(MimeMessage.class));
+        var engine = mock(SpringTemplateEngine.class);
+        when(engine.process(eq("weather-mail"), any(org.thymeleaf.context.IContext.class))).thenReturn("날씨");
+        var histories = mock(WeatherMailHistoryService.class);
+        var gate = mock(MailDispatchGate.class);
+        var source = mock(WeatherService.class);
+        var period = WeatherPeriod.MORNING;
+        var due = LocalDateTime.of(2026,10,23,9,0);
+        var user = User.builder().name("모의").email("fixture@example.test").nx(60).ny(127).build();
+        var point = WeatherDto.builder().date("20261023").time("0900").tmp("5").build();
+        var service = new MailService(sender, engine, histories, source, gate);
+        ReflectionTestUtils.setField(service, "clock", Clock.fixed(Instant.parse("2026-10-23T00:01:00Z"), ZoneOffset.UTC));
+        when(source.getDeliveryWeather(user, period)).thenThrow(new IllegalStateException()).thenReturn(point);
+        when(gate.claim(user, MailDispatchGate.Slot.scheduled(period, due))).thenReturn(true, false);
+        service.sendScheduledMail(user, period, due).join();
+        verifyNoInteractions(histories, gate);
+        service.sendScheduledMail(user, period, due).join();
+        service.sendScheduledMail(user, period, due).join();
+        verify(sender, times(1)).send(any(MimeMessage.class));
+        verify(histories).recordUnknown(eq(user), eq(point), any(org.springframework.mail.MailSendException.class));
+        verifyNoMoreInteractions(histories);
+    }
+
+    @Test
+    void skipsForecastAndSmtpForAJobAlreadyExpiredInTheQueue() {
+        var sender = mock(JavaMailSender.class);
+        var gate = mock(MailDispatchGate.class);
+        var source = mock(WeatherService.class);
+        var service = new MailService(sender, mock(SpringTemplateEngine.class), mock(WeatherMailHistoryService.class), source, gate);
+        var due = LocalDateTime.of(2026, 10, 23, 9, 0);
+        var user = User.builder().email("fixture@example.test").nx(60).ny(127).build();
+        ReflectionTestUtils.setField(service, "clock", Clock.fixed(Instant.parse("2026-10-23T00:06:00Z"), ZoneOffset.UTC));
+        service.sendScheduledMail(user, WeatherPeriod.MORNING, due).join();
+        verify(gate).closeExpired(user, MailDispatchGate.Slot.scheduled(WeatherPeriod.MORNING, due));
+        verifyNoInteractions(sender, source);
+    }
+
+    @Test
+    void recordsTerminalPreparationFailureWithoutInventingAForecast() {
+        var sender = mock(JavaMailSender.class);
+        var histories = mock(WeatherMailHistoryService.class);
+        var gate = mock(MailDispatchGate.class);
+        var source = mock(WeatherService.class);
+        var due = LocalDateTime.of(2026,10,23,9,0);
+        var period = WeatherPeriod.MORNING;
+        var user = User.builder().email("fixture@example.test").nx(60).ny(127).build();
+        var service = new MailService(sender, mock(SpringTemplateEngine.class), histories, source, gate);
+        ReflectionTestUtils.setField(service, "clock", Clock.fixed(Instant.parse("2026-10-23T00:05:01Z"), ZoneOffset.UTC));
+        when(source.getDeliveryWeather(user, period)).thenThrow(new IllegalStateException());
+        when(gate.claim(user, MailDispatchGate.Slot.scheduled(period, due))).thenReturn(true, false);
+        service.sendScheduledMail(user, period, due).join();
+        service.sendScheduledMail(user, period, due).join();
+        verifyNoInteractions(sender);
+        verify(histories).recordPreparationFailure(eq(user), eq(period), any(IllegalStateException.class));
+        verifyNoMoreInteractions(histories);
+    }
+
+    @Test
+    void adminPreviewHasNoUnsubscribeLinkOrSubscriptionHistory() throws Exception {
+        var sender = mock(JavaMailSender.class);
+        MimeMessage message = new MimeMessage(Session.getInstance(new Properties()));
+        when(sender.createMimeMessage()).thenReturn(message);
+        var histories = mock(WeatherMailHistoryService.class);
+        var gate = mock(MailDispatchGate.class);
+        var resolver = new ClassLoaderTemplateResolver();
+        resolver.setPrefix("templates/");
+        resolver.setSuffix(".html");
+        resolver.setCharacterEncoding("UTF-8");
+        var engine = new SpringTemplateEngine();
+        engine.setTemplateResolver(resolver);
+        var service = new MailService(sender, engine, histories, mock(WeatherService.class), gate);
+        ReflectionTestUtils.setField(service, "appBaseUrl", "https://weather.example.test");
+        var user = User.builder().email("fixture@example.test").nx(60).ny(127).build();
+        service.sendAdminPreview(user, WeatherDto.builder().date("20261023").time("0900").tmp("5").build());
+        verify(sender).send(message);
+        verifyNoInteractions(histories, gate);
+        message.saveChanges();
+        for (String type : java.util.List.of("text/plain","text/html")) {
+            String body = (String) findPart(message, type).getContent();
+            assertThat(body.contains("테스트 메일") && !body.contains("unsubscribe")).isTrue();
+        }
     }
 
     private Part findPart(Part part, String mimeType) throws Exception {

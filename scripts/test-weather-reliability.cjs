@@ -4,25 +4,25 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const root = path.join(__dirname, '..');
-const html = fs.readFileSync(path.join(root, 'src/main/resources/templates/index.html'), 'utf8');
+const appSource = fs.readFileSync(path.join(root, 'src/main/resources/static/weather-app.js'), 'utf8');
 const workspace = fs.readFileSync(path.join(root, 'src/main/resources/static/weather-workspace.js'), 'utf8');
 const names = [
     'readPreferences', 'savePreferences', 'toggleTemperatureUnit',
     'readLocalValue', 'writeLocalValue', 'readLocations', 'writeLocations',
     'migrateLegacyLocations', 'readFavoriteLocations', 'readSavedLocations',
     'rememberLocation', 'isSavedLocation', 'updateFavoriteButton', 'selectLocation',
-    'searchLocations', 'useCurrentLocation',
+    'searchLocations', 'useCurrentLocation', 'cancelLocationLookup',
     'snapshotLocationKey', 'saveWeatherSnapshot', 'readWeatherSnapshot'
 ];
 const functions = names.map(name => {
-    const match = html.match(new RegExp(`    (?:async )?function ${name}\\([^]*?(?=\\r?\\n    (?:async )?function )`));
+    const match = appSource.match(new RegExp(`    (?:async )?function ${name}\\([^]*?(?=\\r?\\n    (?:async )?function )`));
     assert.ok(match, `Production function ${name} is present`);
     return match[0];
 }).join('\n');
 
 function element() {
     return {value: '', textContent: '', innerHTML: '', disabled: false, children: [],
-        attributes: {}, classList: {toggle() {}},
+        attributes: {}, focus() {}, replaceChildren() { this.children = []; }, classList: {toggle() {}},
         setAttribute(name, value) { this.attributes[name] = value; }};
 }
 
@@ -35,7 +35,9 @@ function harness({blocked = false, now = '2026-10-25T01:00:00Z'} = {}) {
         static now() { return clock; }
     }
     const ctx = {
-        Date: ClockDate, Intl, URLSearchParams, Map, Set,
+        Date: ClockDate, Intl, URLSearchParams, Map, Set, clearTimeout, autocompleteTimer: null,
+        window: {requestAnimationFrame: (callback) => callback()}, clearSharedLocation() {}, showSelectedForecast() {},
+        compareSearch: false, routePicker: null, afterLocation: null, searchResult: element(),
         recentLocationsKey: 'recent', savedLocationsKey: 'saved', legacyLocationsKey: 'legacy',
         preferencesKey: 'preferences', lastLocationKey: 'last', snapshotKey: 'snapshot',
         temperatureUnit: 'C', themeMode: 'light', locationSearchVersion: 0, selectedLocation: null,
@@ -45,7 +47,7 @@ function harness({blocked = false, now = '2026-10-25T01:00:00Z'} = {}) {
             setItem(key, value) { if (blocked) throw new Error('QuotaExceededError'); values.set(key, value); }
         },
         navigator: {geolocation: {getCurrentPosition(success, failure) { gps.push({success, failure}); }}},
-        document: {getElementById(id) {
+        document: {querySelector() { return null; }, getElementById(id) {
             if (!nodes.has(id)) nodes.set(id, element());
             return nodes.get(id);
         }},
@@ -215,21 +217,23 @@ async function run() {
         assert.equal(blocked.ctx.readWeatherSnapshot(first, 0), null);
     });
     await check('missing observation rainfall is not presented as dry weather', () => {
-        const match = html.match(/    function observationPrecipitationLabel\([^]*?(?=\r?\n    (?:async )?function )/);
+        const match = appSource.match(/    function observationPrecipitationLabel\([^]*?(?=\r?\n    (?:async )?function )/);
         const ctx = {WeatherLetter: require('../src/main/resources/static/weather-letter.js')};
         vm.runInNewContext(match[0], ctx);
         assert.equal(ctx.observationPrecipitationLabel({oneHourPrecipitation: '-', precipitationType: '없음'}), '1시간 강수량 정보 없음');
         assert.equal(ctx.observationPrecipitationLabel({oneHourPrecipitation: null, precipitationType: '비'}), '비 관측 · 강수량 정보 없음');
-        assert.equal(ctx.observationPrecipitationLabel({oneHourPrecipitation: '0', precipitationType: '없음'}), '1시간 강수 없음');
+        assert.equal(ctx.observationPrecipitationLabel({oneHourPrecipitation: '0', precipitationType: '없음'}), '1시간 강수량 0mm');
+        assert.equal(ctx.observationPrecipitationLabel({oneHourPrecipitation: '0', precipitationType: '눈'}), '1시간 눈 0mm');
+        assert.equal(ctx.observationPrecipitationLabel({oneHourPrecipitation: '0', precipitationType: '정보 없음'}), '1시간 강수량 0mm');
         assert.equal(ctx.observationPrecipitationLabel({oneHourPrecipitation: '1.5', precipitationType: '비'}), '1시간 비 1.5mm');
     });
     await check('request memory and browser cache URLs turn over at Korean midnight', async () => {
         const h = harness({now: '2026-10-25T14:59:59Z'});
         const requested = [];
-        Object.assign(h.ctx, {apiCache: new Map(), AbortController,
+        Object.assign(h.ctx, {apiCache: new Map(), AbortController, window: {setTimeout, clearTimeout}, requestControllers:new Map(), DOMException,
             cloneJson: plain, apiCacheTtl: () => 30000,
             fetch: async url => { requested.push(url); return {ok: true, json: async () => ({version: requested.length})}; }});
-        const fn = html.match(/    async function requestJson\([^]*?(?=\r?\n    (?:async )?function )/)[0];
+        const fn = appSource.match(/    async function requestJson\([^]*?(?=\r?\n    (?:async )?function )/)[0];
         vm.runInContext(fn, h.ctx);
         const url = '/api/weather/hourly?nx=60&ny=127&dayOffset=0';
         await h.ctx.requestJson(url);

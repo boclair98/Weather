@@ -20,15 +20,34 @@ import java.util.List;
 public class WeatherMailHistoryService {
 
     private final WeatherMailHistoryRepository weatherMailHistoryRepository;
+    private final com.example.WebSideProject.repository.UserRepository users;
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void recordSuccess(User user, WeatherDto weather) {
-        save(user, weather, MailSendStatus.SUCCESS, null);
+        save(user, weather, WeatherPeriod.fromLabel(weather.getPeriodLabel()), MailSendStatus.SUCCESS, null);
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void recordFailure(User user, WeatherDto weather, Exception exception) {
-        save(user, weather, MailSendStatus.FAILED, getErrorMessage(exception));
+        save(user, weather, WeatherPeriod.fromLabel(weather.getPeriodLabel()), MailSendStatus.FAILED, getErrorMessage(exception));
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void recordUnknown(User user, WeatherDto weather, Exception exception) {
+        save(user, weather, WeatherPeriod.fromLabel(weather.getPeriodLabel()), MailSendStatus.UNKNOWN, getErrorMessage(exception));
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void recordPreparationFailure(User user, WeatherPeriod period, Exception exception) {
+        save(user, null, period, MailSendStatus.FAILED, getErrorMessage(exception));
+    }
+
+    /** Persist the failure together with the slot claim, under the gate's existing row lock. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void recordExpiredSlot(User user, WeatherPeriod period) {
+        weatherMailHistoryRepository.save(WeatherMailHistory.builder().userEmail(user.getEmail())
+                .locationName(user.getLocationName()).period(period).status(MailSendStatus.FAILED)
+                .errorMessage("예약 발송 준비 시간 초과").build());
     }
 
     public List<WeatherMailHistoryDto.Response> getRecentHistories(String email) {
@@ -41,30 +60,22 @@ public class WeatherMailHistoryService {
                 .toList();
     }
 
-    private void save(User user, WeatherDto weather, MailSendStatus status, String errorMessage) {
-        WeatherPeriod period = WeatherPeriod.MORNING;
-        try {
-            period = WeatherPeriod.fromLabel(weather.getPeriodLabel());
-        } catch (Exception ignored) {
+    private void save(User user, WeatherDto weather, WeatherPeriod period, MailSendStatus status, String errorMessage) {
+        if (users.lockById(user.getId()).filter(current -> current.getEmail().equals(user.getEmail())).isEmpty()) {
+            return;
         }
-
         weatherMailHistoryRepository.save(WeatherMailHistory.builder()
                 .userEmail(user.getEmail())
                 .locationName(user.getLocationName())
                 .period(period)
                 .status(status)
-                .forecastDate(weather.getDate())
-                .forecastTime(weather.getTime())
+                .forecastDate(weather == null ? null : weather.getDate())
+                .forecastTime(weather == null ? null : weather.getTime())
                 .errorMessage(errorMessage)
                 .build());
     }
 
     private String getErrorMessage(Exception exception) {
-        if (exception == null || exception.getMessage() == null) {
-            return "알 수 없는 메일 발송 오류";
-        }
-        return exception.getMessage().length() > 1000
-                ? exception.getMessage().substring(0, 1000)
-                : exception.getMessage();
+        return exception == null ? "전송 상태 미확인" : exception.getClass().getSimpleName();
     }
 }

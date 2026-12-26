@@ -1,8 +1,6 @@
 /* Weather letter: shared editorial hierarchy for the real forecast and its preview.
    Feature-specific legacy styles remain in weather.css. */
 body { overflow-x: visible; font-family: "Pretendard Variable", Pretendard, -apple-system, BlinkMacSystemFont, "Malgun Gothic", sans-serif; }
-#mainContent { --text-tertiary: #617182; --blue: #2878a4; --blue-hover: #1e6288; --blue-soft: #eaf4f9; --blue-ink: #235f80; }
-body[data-theme="dark"] #mainContent { --text-tertiary: #a0afbd; --blue: #68b0d1; --blue-hover: #8bc9e2; --blue-soft: #1d3541; --blue-ink: #a2d9ee; }
 #mainContent .weather-app-header { box-shadow: none; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: transparent; padding-inline: 0; margin-bottom: 26px; }
 #mainContent .weather-brand-mark { background: transparent; }
 #mainContent .weather-brand { font-size: 22px; letter-spacing: -.04em; }

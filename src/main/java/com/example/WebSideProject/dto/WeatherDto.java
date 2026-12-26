@@ -27,6 +27,9 @@ public class WeatherDto {
     private String tmp;
     private String tmn;
     private String tmx;
+    /** Only present when one or both daily extremes came from an earlier KMA issue. */
+    private RangeSource rangeSource;
+    public record RangeSource(String fields, String issuedAt, String fetchedAt) {}
     private String pop;
     private String reh;
     private String wsd;
@@ -42,6 +45,8 @@ public class WeatherDto {
     private Integer pollenRiskLevel;
     private String weatherWarningTitle;
     private String weatherWarningDetails;
+    private WarningReport warningReport;
+    private String airQualityStatus;
     private String styleHeadline;
     private String styleRecommendation;
     private TemperatureSensitivity temperatureSensitivity;
@@ -185,6 +190,56 @@ public class WeatherDto {
                 + " / 습도 " + (hasPercentage(reh) ? getReh() + "%" : "자료 없음");
     }
 
+    /** Product comparison rules, not thresholds for an official warning. */
+    public String getHoldReason() {
+        if (hasWeatherWarning()) return getWeatherWarningTitle();
+        if (!hasCoreWeatherData()) return "시간별 자료 부족";
+        if (isFallbackData()) return "이전 예보 사용 중";
+        if (coldRisk()) return "강한 추위";
+        if (heatRisk()) return "심한 더위";
+        if (isSnowy()) return "눈·빙판 주의";
+        if (isWindRisk()) return "강한 바람";
+        if (isBadAirQuality()) return "나쁜 대기질";
+        if (isRainy() || getPopValue() >= 60) return "강수 주의";
+        if (warningUnknown()) {
+            return "기상특보 미확인";
+        }
+        return getOutingScore() < 70 ? "여러 기상 위험" : "";
+    }
+
+    boolean warningUnknown() {
+        return warningReport != null && List.of("UNAVAILABLE", "UNKNOWN_REGION").contains(warningReport.status());
+    }
+
+    public boolean canRecommend() {
+        return getHoldReason().isEmpty();
+    }
+
+    private boolean coldRisk() {
+        return hasTemperatureData() && (getTmpValue() <= -5 || getStyledTemperature() <= -5);
+    }
+
+    private boolean heatRisk() {
+        return hasTemperatureData() && (getTmpValue() >= 32 || getStyledTemperature() >= 32);
+    }
+
+    public String getCondition() {
+        return WeatherCondition.describe(WeatherCondition.sky(sky), WeatherCondition.precipitation(pty));
+    }
+
+    public String getEssentials() {
+        List<String> items = new ArrayList<>();
+        if (hasTemperatureData() && (getStyledTemperature() <= 5 || getTmpValue() <= 0)
+                || getWeatherWarningTitle().contains("한파")) items.add("목도리·장갑");
+        if (isSnowy()) items.add("미끄럼 방지 신발");
+        if (isRainRisk() || getPopValue() >= 40) items.add(isWindRisk() ? "방수 겉옷" : "우산");
+        if (isBadAirQuality()) items.add("마스크");
+        if (heatRisk() || getActivityType() == ActivityType.OUTDOOR) items.add("마실 물");
+        if (isUvRisk()) items.add("자외선 차단제");
+        if (items.isEmpty()) return hasCoreWeatherData() ? "시간별 예보 확인" : "자료 확인 필요";
+        return String.join(" · ", items);
+    }
+
     public int getOutingScore() {
         if (!hasCoreWeatherData()) return -1;
         int penalty = getRiskFactors().stream()
@@ -202,40 +257,40 @@ public class WeatherDto {
         List<WeatherRiskFactorDto> factors = new ArrayList<>();
 
         if (isSnowy()) {
-            factors.add(risk("SNOW", "눈·빙판", "HIGH", 26 + activityBoost("PRECIPITATION"),
+            factors.add(risk("SNOW", "눈·빙판", "HIGH", 35 + activityBoost("PRECIPITATION"),
                     "강수형태 " + getPtyDescription(), "미끄럼 적은 신발을 신고 이동 시간을 넉넉히 잡으세요."));
         } else if (isRainy()) {
-            factors.add(risk("RAIN", "비", "HIGH", 22 + activityBoost("PRECIPITATION"),
-                    "강수형태 " + getPtyDescription(), "우산과 방수 신발을 챙기세요."));
+            factors.add(risk("RAIN", "비", "HIGH", 32 + activityBoost("PRECIPITATION"),
+                    "강수형태 " + getPtyDescription(), isWindRisk() ? getUmbrellaAdvice() : "우산과 방수 신발을 챙기세요."));
         }
 
-        if (getPopValue() >= 70) {
+        if (getPopValue() >= 60) {
             factors.add(risk("RAIN_PROBABILITY", "높은 강수확률", "HIGH",
-                    18 + activityBoost("PRECIPITATION"), "강수확률 " + getPop() + "%",
-                    "지금 맑아도 접이식 우산을 챙기세요."));
+                    32 + activityBoost("PRECIPITATION"), "강수확률 " + getPop() + "%",
+                    isWindRisk() ? getUmbrellaAdvice() : "강수에 대비해 우산을 챙기세요."));
         } else if (getPopValue() >= 40) {
             factors.add(risk("RAIN_PROBABILITY", "강수 가능성", "MEDIUM",
                     10 + activityBoost("PRECIPITATION"), "강수확률 " + getPop() + "%",
                     "외출 전 최신 강수 예보를 다시 확인하세요."));
         }
 
-        int perceivedTemperature = getStyledTemperature();
-        if (hasTemperatureData() && (perceivedTemperature >= 32 || perceivedTemperature <= -5)) {
-            factors.add(risk("TEMPERATURE", perceivedTemperature >= 32 ? "폭염 체감" : "한파 체감", "HIGH",
-                    18 + activityBoost("TEMPERATURE"), getTemperatureEvidence(perceivedTemperature),
-                    perceivedTemperature >= 32
+        int perceivedTemperature = hasTemperatureData() ? getStyledTemperature() : Integer.MIN_VALUE;
+        if (heatRisk() || coldRisk()) {
+            factors.add(risk("TEMPERATURE", heatRisk() ? "심한 더위" : "강한 추위", "HIGH",
+                    45 + activityBoost("TEMPERATURE"), getTemperatureEvidence(perceivedTemperature),
+                    heatRisk()
                             ? "한낮 야외 활동을 줄이고 물을 자주 마시세요."
                             : "보온 레이어와 장갑·목도리를 준비하세요."));
         } else if (hasTemperatureData() && (perceivedTemperature >= 28 || perceivedTemperature <= 5)) {
             factors.add(risk("TEMPERATURE", perceivedTemperature >= 28 ? "더운 체감" : "쌀쌀한 체감", "MEDIUM",
-                    10 + activityBoost("TEMPERATURE"), getTemperatureEvidence(perceivedTemperature),
+                    (perceivedTemperature <= 0 ? 32 : 14) + activityBoost("TEMPERATURE"), getTemperatureEvidence(perceivedTemperature),
                     perceivedTemperature >= 28
                             ? "통풍 좋은 옷과 수분을 준비하세요."
                             : "벗기 쉬운 겉옷을 한 겹 더하세요."));
         }
 
         if (getWsdValue() >= 8.0) {
-            factors.add(risk("WIND", "강한 바람", "MEDIUM", 10 + activityBoost("WIND"),
+            factors.add(risk("WIND", "강한 바람", "HIGH", 35 + activityBoost("WIND"),
                     "풍속 " + getWsd() + "m/s", "날리는 물건을 고정하고 이동 안전에 유의하세요."));
         }
         if (getRehValue() >= 85) {
@@ -243,7 +298,7 @@ public class WeatherDto {
                     "습도 " + getReh() + "%", "통풍·속건 소재를 선택하세요."));
         }
         if (isBadAirQuality()) {
-            factors.add(risk("AIR_QUALITY", "나쁜 대기질", "HIGH", 22 + activityBoost("AIR_QUALITY"),
+            factors.add(risk("AIR_QUALITY", "나쁜 대기질", "HIGH", 35 + activityBoost("AIR_QUALITY"),
                     getAirQualitySummary(), "KF80 이상 마스크를 챙기고 장시간 야외 활동을 줄이세요."));
         } else if (isModerateAirQuality()) {
             factors.add(risk("AIR_QUALITY", "보통 대기질", "LOW", 8 + activityBoost("AIR_QUALITY"),
@@ -259,7 +314,7 @@ public class WeatherDto {
                     getPollenDisplay(), getPollenAdvice()));
         }
         if (hasWeatherWarning()) {
-            factors.add(risk("OFFICIAL_WARNING", "기상특보", "HIGH", 16,
+            factors.add(risk("OFFICIAL_WARNING", "기상특보", "HIGH", 55,
                     getWeatherWarningTitle(), "기상청 공식 안전수칙을 우선 확인하세요."));
         }
 
@@ -274,6 +329,7 @@ public class WeatherDto {
 
     public String getDecisionExplanation() {
         if (!hasCoreWeatherData()) return INCOMPLETE_WEATHER_NOTICE;
+        if (isFallbackData() || warningUnknown()) return getOutingScoreAdvice();
         List<WeatherRiskFactorDto> factors = getRiskFactors();
         if (factors.isEmpty()) {
             return "현재 선택 기준에서 큰 위험 신호가 없습니다. 기온 변화만 확인하고 편하게 준비하세요.";
@@ -287,11 +343,12 @@ public class WeatherDto {
     }
 
     public Integer getPersonalizedFeelsLikeTemperature() {
-        return hasTemperatureData() ? getStyledTemperature() : null;
+        return canEstimateApparentTemperature() ? getStyledTemperature() : null;
     }
 
     public String getOutingScoreLabel() {
         if (!hasCoreWeatherData()) return "자료 부족";
+        if (!canRecommend()) return "추천 보류";
         int score = getOutingScore();
         if (score >= 85) return "좋음";
         if (score >= 70) return "무난";
@@ -301,6 +358,7 @@ public class WeatherDto {
 
     public String getOutingScoreAdvice() {
         if (!hasCoreWeatherData()) return INCOMPLETE_WEATHER_NOTICE;
+        if (!canRecommend()) return getHoldReason() + " · 외출 시간 추천을 보류해요.";
         int score = getOutingScore();
         if (score >= 85) {
             return "외출하기 좋은 편이에요. 기본 준비만 해도 충분해 보여요.";
@@ -410,6 +468,8 @@ public class WeatherDto {
     }
 
     public String getDetailedWeatherMessage() {
+        if (hasWeatherWarning() || coldRisk() || heatRisk()) return getDecisionDetail();
+        if (isWindRisk() && isRainRisk()) return getUmbrellaAdvice();
         if (isSnowy()) {
             return "눈이 예상돼요. 이동 시간은 넉넉하게 잡고, 밑창이 미끄럽지 않은 신발과 따뜻한 겉옷을 준비해보세요.";
         }
@@ -417,14 +477,15 @@ public class WeatherDto {
             return "비가 오는 날이에요. 우산은 필수에 가깝고, 밝은 색 신발보다는 방수 소재나 어두운 색 신발이 관리하기 편합니다.";
         }
         if (getPopValue() >= 60) {
-            return "비가 올 가능성이 높아요. 지금 맑아 보여도 작은 우산을 가방에 넣어두면 하루 일정이 훨씬 편해집니다.";
+            return "비가 올 가능성이 높아요. 작은 우산을 가방에 넣어두면 하루 일정이 훨씬 편해집니다.";
         }
         if (!hasCoreWeatherData()) return INCOMPLETE_WEATHER_NOTICE;
+        if (!canRecommend()) return getDecisionDetail();
         if ("1".equals(sky)) {
             if (getTmpValue() >= 28) {
                 return "하늘은 화창하지만 기온이 높아요. 햇빛을 피할 모자나 선크림, 통풍 좋은 옷차림을 추천해요.";
             }
-            return "화창한 날씨예요. 산책이나 가벼운 외출에 잘 어울리는 날이라 밝고 가벼운 옷차림이 좋아요.";
+            return getClothingAdvice();
         }
         if ("4".equals(sky)) {
             return "흐린 하늘이 이어질 수 있어요. 차분한 톤의 옷차림과 실내 일정이 잘 맞습니다.";
@@ -432,13 +493,14 @@ public class WeatherDto {
         if (getTmpValue() <= 5) {
             return "날은 차가운 편이에요. 얇게 여러 겹 입고, 목 주변 보온을 챙기면 체감 추위를 줄일 수 있어요.";
         }
-        return "큰 날씨 변수는 적은 편이에요. 기온 변화에 대비해 가벼운 겉옷 하나만 챙기면 안정적입니다.";
+        return getClothingAdvice();
     }
 
     public String getForecastLabel() {
         String label = periodLabel == null || periodLabel.isBlank() ? "" : periodLabel.trim() + " ";
         if (date == null || !date.matches("[0-9]{8}")) return label + "예보";
-        return date.substring(4, 6) + "월 " + date.substring(6, 8) + "일 " + label + "예보";
+        String hour = time != null && time.matches("[0-9]{4}") ? time.substring(0, 2) + "시 " : "";
+        return date.substring(4, 6) + "월 " + date.substring(6, 8) + "일 " + label + hour + "예보";
     }
 
     public String getSkyDescription() {
@@ -462,6 +524,8 @@ public class WeatherDto {
     }
 
     public String getSummaryMessage() {
+        if (hasWeatherWarning() || coldRisk() || heatRisk()) return getDecisionDetail();
+        if (isWindRisk() && isRainRisk()) return getUmbrellaAdvice();
         if (isRainy()) {
             return "비 소식이 있어요. 이동할 때 우산과 젖어도 관리하기 쉬운 신발을 꼭 챙겨주세요.";
         }
@@ -472,6 +536,7 @@ public class WeatherDto {
             return "강수확률이 높은 편이에요. 갑작스러운 비에 대비해 작은 우산을 챙겨보세요.";
         }
         if (!hasCoreWeatherData()) return INCOMPLETE_WEATHER_NOTICE;
+        if (!canRecommend()) return getDecisionDetail();
         if (getTmpValue() >= 28) {
             return "기온이 높아요. 물을 자주 마시고 한낮 야외 활동은 가볍게 조절해보세요.";
         }
@@ -488,6 +553,12 @@ public class WeatherDto {
     }
 
     public String getAirQualitySummary() {
+        if (!airRelevant()) return switch (airQualityStatus) {
+            case "DELAYED" -> "측정 지연 · 이전 관측";
+            case "UNKNOWN_TIME" -> "측정 시각 미확인";
+            case "OBSERVATION_ONLY" -> "최근 관측 · 선택일 예보 없음";
+            default -> "대기질 자료 미확인";
+        };
         if (!validAirGrade(pm10Grade) && !validAirGrade(pm25Grade)) {
             return "대기질 정보 -";
         }
@@ -540,7 +611,8 @@ public class WeatherDto {
     }
 
     public String getUmbrellaAdvice() {
-        if (isRainy() || isSnowy() || getPopValue() >= 60) {
+        if (isWindRisk() && (isRainRisk() || getPopValue() >= 30)) return "강풍에 대비해 방수 겉옷을 준비하세요";
+        if (isRainRisk()) {
             return "챙기는 것을 추천해요";
         }
         if (getPopValue() >= 30) {
@@ -686,34 +758,37 @@ public class WeatherDto {
     }
 
     public String getOuterAdvice() {
+        if (getWeatherWarningTitle().contains("한파") || coldRisk()) return "두꺼운 패딩 또는 방한 코트";
         if (!hasTemperatureData()) return MISSING_TEMPERATURE_NOTICE;
         int temperature = getStyledTemperature();
         if (temperature >= 26) {
-            return "실내 냉방 대비 얇은 셔츠 하나면 충분해요.";
+            return "실내 냉방을 대비한 얇은 셔츠";
         }
         if (temperature >= 18) {
-            return "가벼운 자켓이나 카디건을 손에 들기 좋습니다.";
+            return "가벼운 재킷 또는 카디건";
         }
         if (temperature >= 10) {
-            return "자켓, 트렌치, 블루종처럼 바람을 막는 겉옷이 좋아요.";
+            return "바람을 막는 재킷이나 트렌치코트";
         }
         if (temperature >= 4) {
-            return "울 코트나 패딩 베스트로 체온을 잡아주세요.";
+            return "울 코트나 얇은 패딩";
         }
-        return "패딩, 두꺼운 코트, 머플러까지 묶어서 준비하세요.";
+        return "패딩 또는 두꺼운 코트";
     }
 
     public String getFootwearAdvice() {
         if (isSnowy()) {
-            return "미끄럼 적은 러버솔 부츠나 방수 스니커즈";
+            return "미끄럼 방지 방수화";
         }
         if (isRainy() || getPopValue() >= 60) {
-            return "방수 스니커즈, 레인부츠, 어두운 색 신발";
+            return "방수 운동화 또는 장화";
         }
         if (getWsdValue() >= 8.0) {
-            return "발을 안정적으로 잡아주는 스니커즈나 로퍼";
+            return "발을 잘 잡아 주는 운동화";
         }
         if (!hasCoreWeatherData()) return "날씨 자료가 부족해요. 이동 전 강수와 기온을 확인해 주세요";
+        if (coldRisk() || getWeatherWarningTitle().contains("한파")) return "미끄럼 방지 방한화";
+        if (getActivityType() == ActivityType.COMMUTE) return "걷기 편한 출퇴근용 운동화";
         if (getActivityType() == ActivityType.OUTDOOR) {
             return "쿠션과 접지력이 좋은 워킹화 또는 트레킹화";
         }
@@ -723,10 +798,11 @@ public class WeatherDto {
         if (getStyledTemperature() >= 28) {
             return "통풍 좋은 스니커즈나 샌들";
         }
-        return "걷기 편한 스니커즈, 로퍼, 데일리 슈즈";
+        return "걷기 편한 운동화";
     }
 
     public String getColorPalette() {
+        if (!hasTemperatureData()) return "기온 확인 필요";
         if (isSnowy()) {
             return "차콜, 아이보리, 딥그린";
         }
@@ -782,6 +858,7 @@ public class WeatherDto {
     }
 
     public String getStyleCaution() {
+        if (coldRisk()) return "보온 내의와 목도리, 장갑을 챙기세요.";
         if (isSnowy()) {
             return "긴 밑단이나 매끄러운 밑창은 피하는 편이 안전합니다.";
         }
@@ -828,7 +905,7 @@ public class WeatherDto {
         int humidity = getRehValue();
 
         if (hasWeatherWarning()) {
-            return getWeatherWarningTitle() + " 발효 중이에요. 공식 안전수칙을 먼저 확인하세요.";
+            return getWeatherWarningTitle() + " · 기상청 안내를 확인하세요.";
         }
         if (isUvRisk()) {
             return "자외선이 강해 그늘 중심으로 움직이고 한낮 노출을 줄여주세요.";
@@ -843,6 +920,7 @@ public class WeatherDto {
             return "야외 일정은 이동 동선을 짧게 잡아보세요.";
         }
         if (!hasCoreWeatherData()) return INCOMPLETE_WEATHER_NOTICE;
+        if (!canRecommend()) return getOutingScoreAdvice();
         if (windSpeed >= 8.0) {
             return "바람이 강한 편이라 가벼운 물건은 잘 고정해주세요.";
         }
@@ -885,15 +963,16 @@ public class WeatherDto {
 
     public String getSmartAlertSummary() {
         List<String> alerts = new ArrayList<>();
-        if (isRainRisk()) alerts.add(isSnowy() ? "눈·빙판" : "비·우산");
-        if (isTemperatureRisk()) alerts.add(getTmpValue() >= 30 ? "폭염" : "한파");
+        if (isRainRisk()) alerts.add(isSnowy() ? "눈·빙판" : isWindRisk() ? "강수·방수 겉옷" : "비·우산");
+        if (isTemperatureRisk()) alerts.add(getTmpValue() >= 30 ? "더위" : "추위");
         if (isAirQualityRisk()) alerts.add("대기질");
         if (isWindRisk()) alerts.add("강풍");
         if (isUvRisk()) alerts.add("자외선");
         if (isPollenRisk()) alerts.add("꽃가루");
         if (isOfficialWarningRisk()) alerts.add(getWeatherWarningTitle());
-        return alerts.isEmpty() ? (hasCoreWeatherData() ? "특별한 위험 신호 없음" : "예보 자료 확인 필요")
-                : String.join(" · ", alerts) + " 주의";
+        if (!alerts.isEmpty()) return String.join(" · ", alerts) + " 주의";
+        if (!canRecommend()) return getHoldReason() + " · 추천 보류";
+        return "확인된 예보에서 알림 조건에 해당하는 항목 없음";
     }
 
     /**
@@ -903,20 +982,21 @@ public class WeatherDto {
      */
     public String getDecisionHeadline() {
         if (hasWeatherWarning()) {
-            return "오늘은 안전을 먼저 챙겨요";
+            return "기상특보를 먼저 확인하세요";
         }
         if (isSnowy()) {
             return "미끄럼을 피할 준비가 필요해요";
         }
         if (isRainRisk()) {
-            return "우산 하나로 하루가 훨씬 편해져요";
+            return isWindRisk() ? getUmbrellaAdvice() : "강수에 대비해 우산을 챙기세요";
         }
         if (isBadAirQuality()) {
             return "공기가 탁해 야외 시간을 줄여요";
         }
         if (!hasCoreWeatherData()) return "일부 날씨 정보를 확인하고 있어요";
+        if (!canRecommend()) return getHoldReason() + " · 시간 추천 보류";
         if (getOutingScore() >= 85) {
-            return "지금 움직이기 좋은 날이에요";
+            return "예보상 외출 부담이 적은 시간이에요";
         }
         if (getOutingScore() >= 70) {
             return "가볍게 준비하면 무난한 날이에요";
@@ -927,8 +1007,10 @@ public class WeatherDto {
     /** A one-sentence reason that can be read without opening a detail panel. */
     public String getDecisionDetail() {
         if (hasWeatherWarning()) {
-            return getWeatherWarningTitle() + "이 발효 중이에요. 중요한 일정은 공식 안전수칙을 먼저 확인하세요.";
+            return getWeatherWarningTitle() + " · 해당 지역과 발효 시각을 확인하세요.";
         }
+        if (coldRisk()) return "기온 또는 체감이 낮아요. 두꺼운 패딩과 목도리, 장갑을 챙기세요.";
+        if (heatRisk()) return "기온 또는 체감이 높아요. 물을 챙기고 야외 활동을 줄이세요.";
         if (isRainRisk()) {
             return getUmbrellaAdvice() + " · " + getOutingScoreAdvice();
         }
@@ -1001,14 +1083,15 @@ public class WeatherDto {
     }
 
     private String getTemperatureEvidence(int perceivedTemperature) {
+        if (!canEstimateApparentTemperature()) return "기온 " + getTmp() + "°C · 체감 자료 부족";
         if (getTemperatureSensitivity() == TemperatureSensitivity.NONE) {
-            return "기온 " + getTmp() + "°C";
+            return "기온 " + getTmp() + "°C · 추정 체감 " + perceivedTemperature + "°C";
         }
         return "기온 " + getTmp() + "°C · 개인 체감 " + perceivedTemperature + "°C";
     }
 
     private boolean hasAirQuality() {
-        return validAirGrade(pm10Grade) && validAirGrade(pm25Grade);
+        return airRelevant() && validAirGrade(pm10Grade) && validAirGrade(pm25Grade);
     }
 
     private boolean validAirGrade(String grade) {
@@ -1016,11 +1099,15 @@ public class WeatherDto {
     }
 
     private boolean isBadAirQuality() {
-        return getAirGradeValue(pm10Grade) >= 3 || getAirGradeValue(pm25Grade) >= 3;
+        return airRelevant() && (getAirGradeValue(pm10Grade) >= 3 || getAirGradeValue(pm25Grade) >= 3);
     }
 
     private boolean isModerateAirQuality() {
-        return getAirGradeValue(pm10Grade) == 2 || getAirGradeValue(pm25Grade) == 2;
+        return airRelevant() && (getAirGradeValue(pm10Grade) == 2 || getAirGradeValue(pm25Grade) == 2);
+    }
+
+    private boolean airRelevant() {
+        return airQualityStatus == null || "CURRENT".equals(airQualityStatus) || "PARTIAL".equals(airQualityStatus);
     }
 
     private String getPm10GradeLabel() {
@@ -1066,10 +1153,13 @@ public class WeatherDto {
         return hasPercentage(pop) && List.of("0", "1", "2", "3", "4").contains(valueOrDash(pty));
     }
 
-    public boolean hasCoreWeatherData() {
+    private boolean canEstimateApparentTemperature() {
         double wind = parseDouble(wsd, Double.NaN);
-        return hasTemperatureData() && hasPrecipitationData() && hasPercentage(reh)
-                && Double.isFinite(wind) && wind >= 0
+        return hasTemperatureData() && hasPercentage(reh) && Double.isFinite(wind) && wind >= 0;
+    }
+
+    public boolean hasCoreWeatherData() {
+        return canEstimateApparentTemperature() && hasPrecipitationData()
                 && List.of("1", "3", "4").contains(valueOrDash(sky));
     }
 
@@ -1079,14 +1169,18 @@ public class WeatherDto {
     }
 
     private int getTmpValue() {
-        return parseInt(tmp, 20);
+        return Integer.parseInt(tmp);
     }
 
     private int getStyledTemperature() {
+        if (!hasTemperatureData()) throw new IllegalStateException("기온 자료 없음");
+        int estimate = canEstimateApparentTemperature()
+                ? CurrentWeatherDto.calculateApparentTemperature(getTmpValue(), getRehValue(), getWsdValue())
+                : getTmpValue();
         return switch (getTemperatureSensitivity()) {
-            case COLD -> getTmpValue() - 3;
-            case HEAT -> getTmpValue() + 2;
-            default -> getTmpValue();
+            case COLD -> estimate - 3;
+            case HEAT -> estimate + 2;
+            default -> estimate;
         };
     }
 

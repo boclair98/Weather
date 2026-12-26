@@ -6,9 +6,6 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
-import org.springframework.cache.annotation.Cacheable;
-import org.springframework.expression.spel.standard.SpelExpressionParser;
-import org.springframework.expression.spel.support.StandardEvaluationContext;
 import org.springframework.web.client.RestTemplate;
 
 import java.net.URI;
@@ -82,17 +79,39 @@ class CurrentWeatherServiceTest {
     }
 
     @Test
-    void currentCacheKeyIncludesSelectedLocationForSharedGrid() throws Exception {
-        var annotation = WeatherService.class.getMethod("getCurrentWeather", int.class, int.class, String.class)
-                .getAnnotation(Cacheable.class);
-        var context = new StandardEvaluationContext();
-        context.setVariable("nx", 60);
-        context.setVariable("ny", 127);
-        var expression = new SpelExpressionParser().parseExpression(annotation.key());
-        context.setVariable("locationName", "을지로3가역");
-        String first = expression.getValue(context, String.class);
-        context.setVariable("locationName", "종로3가역");
-        assertThat(expression.getValue(context, String.class)).isNotEqualTo(first);
+    void currentCacheCoalescesEqualRequestsButNotOtherNamesOrANewKoreanHour() {
+        RestTemplate client = mock(RestTemplate.class);
+        org.mockito.Mockito.when(client.getForObject(org.mockito.ArgumentMatchers.any(URI.class), org.mockito.ArgumentMatchers.eq(String.class)))
+                .thenReturn(observationResponse().replace("20260813","20261226").replace("1400","2300"),
+                        observationResponse().replace("20260813","20261226").replace("1400","2300"),
+                        observationResponse().replace("20260813","20261227").replace("1400","0000"));
+        var service = new WeatherService(client, mock(WeatherSafetyService.class),
+                new ExternalApiGuard(new SimpleMeterRegistry(), Runnable::run, Duration.ofSeconds(1)), TestProviderReads.direct());
+        ReflectionTestUtils.setField(service, "apiKey", "test-key");
+        ReflectionTestUtils.setField(service, "baseUrl", "https://weather.example.test");
+        ReflectionTestUtils.setField(service, "clock", java.time.Clock.fixed(java.time.Instant.parse("2026-12-26T15:39:00Z"), java.time.ZoneOffset.UTC));
+        var first = service.getCurrentWeather(60, 127, "을지로3가역");
+        assertThat(first.fetchedAt()).isEqualTo("2026-12-27T00:39+09:00");
+        assertThat(service.getCurrentWeather(60, 127, "을지로3가역")).isSameAs(first);
+        assertThat(service.getCurrentWeather(60, 127, "종로3가역").locationName()).isEqualTo("종로3가역");
+        ReflectionTestUtils.setField(service, "clock", java.time.Clock.fixed(java.time.Instant.parse("2026-12-26T15:40:00Z"), java.time.ZoneOffset.UTC));
+        assertThat(service.getCurrentWeather(60, 127, "을지로3가역")).isNotSameAs(first);
+        org.mockito.Mockito.verify(client, org.mockito.Mockito.times(3))
+                .getForObject(org.mockito.ArgumentMatchers.any(URI.class), org.mockito.ArgumentMatchers.eq(String.class));
+    }
+
+    @Test
+    void ignoresAnotherGridEvenWhenTheObservationTimeMatches() {
+        var items = new JSONArray().put(item("T1H","27")).put(item("REH","70")).put(item("WSD","3"))
+                .put(item("T1H","-20").put("nx",61)).put(item("PTY","3").put("ny",128));
+        var service = new WeatherService(new StubRestTemplate(response(items)), mock(WeatherSafetyService.class),
+                new ExternalApiGuard(new SimpleMeterRegistry(), Runnable::run, Duration.ofSeconds(1)), TestProviderReads.direct());
+        ReflectionTestUtils.setField(service, "apiKey", "test-key");
+        ReflectionTestUtils.setField(service, "baseUrl", "https://weather.example.test");
+        ReflectionTestUtils.setField(service, "clock", java.time.Clock.fixed(java.time.Instant.parse("2026-08-13T05:45:00Z"), java.time.ZoneOffset.UTC));
+        var reading = service.getCurrentWeather(60, 127, "서울");
+        assertThat(reading.temperature()).isEqualTo(27);
+        assertThat(reading.precipitationType()).isEqualTo("정보 없음");
     }
 
     @Test
@@ -101,19 +120,36 @@ class CurrentWeatherServiceTest {
         org.mockito.Mockito.when(client.getForObject(org.mockito.ArgumentMatchers.any(URI.class), org.mockito.ArgumentMatchers.eq(String.class)))
                 .thenReturn(observationResponse()).thenThrow(new IllegalStateException("fixture outage"));
         var service = new WeatherService(client, mock(WeatherSafetyService.class),
-                new ExternalApiGuard(new SimpleMeterRegistry(), Runnable::run, Duration.ofSeconds(1)));
+                new ExternalApiGuard(new SimpleMeterRegistry(), Runnable::run, Duration.ofSeconds(1)), TestProviderReads.direct());
         ReflectionTestUtils.setField(service, "apiKey", "test-key");
         ReflectionTestUtils.setField(service, "baseUrl", "https://weather.example.test");
+        ReflectionTestUtils.setField(service, "clock", java.time.Clock.fixed(java.time.Instant.parse("2026-08-13T05:45:00Z"), java.time.ZoneOffset.UTC));
         service.getCurrentWeather(60, 127, "을지로3가역");
         assertThatThrownBy(() -> service.getCurrentWeather(60, 127, "종로3가역"))
                 .isInstanceOf(IllegalStateException.class);
         assertThat(service.getCurrentWeather(60, 127, "을지로3가역").locationName()).isEqualTo("을지로3가역");
     }
 
+    @Test
+    void neverCombinesObservationsAcrossTimesOrReusesCurrentWordingInFallback() {
+        JSONArray items = new JSONArray().put(item("T1H", "13")).put(item("REH", "70"))
+                .put(item("WSD", "1")).put(item("PTY", "3").put("baseTime", "1300"));
+        var service = service(response(items));
+        var point = service.parseCurrentWeather(response(items), "서울");
+        assertThat(point.precipitationType()).isEqualTo("정보 없음");
+        assertThat(service.parseCurrentWeather(observationResponse(), "서울").asFallback().headline())
+                .doesNotContain("관측 중");
+        assertThatThrownBy(() -> service.parseCurrentWeather(response(items).replace("1400", "2400"), "서울"))
+                .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> service.parseCurrentWeather(response(items).replace("20260813","20260230"), "서울"))
+                .isInstanceOf(IllegalStateException.class);
+    }
+
     private WeatherService service(String response) {
         WeatherService service = new WeatherService(
                 new StubRestTemplate(response), mock(WeatherSafetyService.class),
-                new ExternalApiGuard(new SimpleMeterRegistry(), Runnable::run, Duration.ofSeconds(1))
+                new ExternalApiGuard(new SimpleMeterRegistry(), Runnable::run, Duration.ofSeconds(1)),
+                TestProviderReads.direct()
         );
         ReflectionTestUtils.setField(service, "apiKey", "test-key");
         ReflectionTestUtils.setField(service, "baseUrl", "https://weather.example.test");
@@ -133,6 +169,7 @@ class CurrentWeatherServiceTest {
 
     private JSONObject item(String category, String value) {
         return new JSONObject()
+                .put("nx", 60).put("ny", 127)
                 .put("baseDate", "20260813")
                 .put("baseTime", "1400")
                 .put("category", category)

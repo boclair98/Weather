@@ -38,7 +38,13 @@ public class SecurityHeadersFilter extends OncePerRequestFilter {
         if (request.isSecure()) {
             response.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
         }
-        if ("/service-worker.js".equals(request.getRequestURI())) {
+        if (request.getRequestURI().startsWith("/api/users") || request.getRequestURI().startsWith("/api/subscriptions")
+                || request.getRequestURI().startsWith("/api/weather-mails/")
+                || "/".equals(request.getRequestURI())) {
+            response.setHeader("Cache-Control", "no-store");
+            response.setHeader("Referrer-Policy", "no-referrer");
+        }
+        if (request.getRequestURI().matches("/service-worker(-v[0-9]+)?[.]js")) {
             response.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
         }
         response.setHeader(

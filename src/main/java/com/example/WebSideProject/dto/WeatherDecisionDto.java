@@ -31,7 +31,9 @@ public record WeatherDecisionDto(
             String precipitation,
             int temperature,
             double windSpeed,
-            boolean recommended
+            boolean recommended,
+            String condition,
+            String holdReason
     ) {
     }
 }

@@ -21,7 +21,7 @@
     function text(value) {
         if (typeof value !== "string") return "";
         return value.normalize("NFC").replace(/[\u0000-\u001f\u007f]/g, " ")
-            .replace(/\s+/g, " ").trim().slice(0, 100);
+            .replace(/\s+/g, " ").trim().slice(0, 100).replace(/[\uD800-\uDBFF]$/, "");
     }
 
     function coordinate(value, min, max) {
@@ -36,7 +36,7 @@
         if (!name || !Number.isInteger(nx) || nx < 1 || nx > 149
             || !Number.isInteger(ny) || ny < 1 || ny > 253) return null;
         return {
-            locationName: name,
+            locationName: name === "현재 위치" && text(raw.regionName) ? text(raw.regionName) : name,
             regionName: text(raw.regionName) || name,
             nx: nx,
             ny: ny,
@@ -45,9 +45,22 @@
         };
     }
 
+    function locationContext(location) {
+        const name = text(location?.locationName);
+        const address = text(location?.regionName);
+        if (!address || name === address) return name;
+        if (!name) return address;
+        // The subscription DTO accepts 200 UTF-16 units. Keep the full administrative
+        // part for warning/air matching; only shorten a very long POI, never the district.
+        const budget = 200 - 3 - address.length;
+        const label = name.length > budget
+            ? name.slice(0, budget - 1).replace(/[\uD800-\uDBFF]$/, "") + "…" : name;
+        return label + " · " + address;
+    }
+
     function locationKey(location) {
         var normalized = normalizeLocation(location);
-        return normalized ? JSON.stringify([normalized.nx, normalized.ny, normalized.locationName]) : "";
+        return normalized ? JSON.stringify([normalized.nx, normalized.ny, normalized.locationName, normalized.regionName]) : "";
     }
 
     function uniqueLocations(locations, limit) {
@@ -119,9 +132,81 @@
         return Number.isFinite(saved) && saved <= current && current - saved <= snapshotMaxAge;
     }
 
+    // Share only the grid and the administrative part of a location. A reverse
+    // geocoder or old preference can contain a precise street address.
+    function shareRegion(raw) {
+        const location = normalizeLocation(raw);
+        if (!location) return "공유 지역";
+        const area = location.regionName.split(/\s+·\s+/).pop().trim();
+        const region = [];
+        for (const part of area.split(/\s+/)) {
+            const province = /^(서울|부산|대구|인천|광주|대전|울산|세종|경기|강원|충북|충남|전북|전남|경북|경남|제주)$/;
+            if (!/^[가-힣0-9·]{2,20}[시도군구읍면동리]$/.test(part)
+                && !/^[가-힣][시도군구읍면동리]$/.test(part) && !province.test(part)) break;
+            if (!/^[가-힣]/.test(part)) break;
+            region.push(part);
+            if (/[읍면동리]$/.test(part) || region.length >= 4) break;
+        }
+        return region.join(" ") || "공유 지역";
+    }
+
+    function shareDate(params, now) {
+        if (params.has("date")) {
+            const date = normalizeDate(params.get("date"));
+            const offset = [0,1,2].find(day => koreaDate(day, now) === date);
+            return {offset: offset ?? 0, expired: offset === undefined};
+        }
+        const day = number(params.get("day"));
+        return {offset: [1,2].includes(day) ? day : 0, expired:false};
+    }
+
+    function escapeCalendar(value) {
+        return String(value || "").replace(/([,;\\])/g, "\\$1").replace(/\r\n?|\n/g, "\\n");
+    }
+
+    // RFC 5545 section 3.1 counts octets. Never split a UTF-8 code point.
+    function foldCalendarLine(line) {
+        const encoder = new TextEncoder();
+        let output = "", size = 0;
+        for (const character of line) {
+            const length = encoder.encode(character).length;
+            if (size + length > 75) {
+                output += "\r\n ";
+                size = 1;
+            }
+            output += character;
+            size += length;
+        }
+        return output;
+    }
+
+    function calendar({date, start, end, name, title, description}, now = new Date()) {
+        const validDate = normalizeDate(date);
+        const clock = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+        if (!validDate || !clock.test(start) || !clock.test(end) || start === end) return null;
+        const last = new Date(validDate + "T00:00:00Z");
+        if (end < start) last.setUTCDate(last.getUTCDate() + 1);
+        const stamp = (day, time) => day.replaceAll("-", "") + "T" + time.replace(":", "") + "00";
+        const place = escapeCalendar(name);
+        return [
+            "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Weather Brief//KR", "X-WR-TIMEZONE:Asia/Seoul",
+            "BEGIN:VTIMEZONE", "TZID:Asia/Seoul", "BEGIN:STANDARD", "DTSTART:19700101T000000",
+            "TZOFFSETFROM:+0900", "TZOFFSETTO:+0900", "TZNAME:KST", "END:STANDARD", "END:VTIMEZONE",
+            "BEGIN:VEVENT", "DTSTAMP:" + now.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z"),
+            "UID:" + now.getTime() + "@weather.coders.kr",
+            "DTSTART;TZID=Asia/Seoul:" + stamp(validDate,start),
+            "DTEND;TZID=Asia/Seoul:" + stamp(last.toISOString().slice(0,10),end),
+            "SUMMARY:" + place + " " + escapeCalendar(title),
+            "LOCATION:" + place, "DESCRIPTION:" + escapeCalendar(description), "END:VEVENT", "END:VCALENDAR", ""
+        ].map(foldCalendarLine).join("\r\n");
+    }
+
     var api = {
+        calendar, shareDate, shareRegion,
+        normalizeDate: normalizeDate,
         normalizeLocation: normalizeLocation,
         locationKey: locationKey,
+        locationContext: locationContext,
         uniqueLocations: uniqueLocations,
         koreaDate: koreaDate,
         comparisonHour: comparisonHour,

@@ -1,17 +1,18 @@
 package com.example.WebSideProject.scheduler;
 
 import com.example.WebSideProject.Enum.WeatherPeriod;
-import com.example.WebSideProject.dto.WeatherDto;
+import com.example.WebSideProject.service.MailDispatchGate;
 import com.example.WebSideProject.entity.User;
 import com.example.WebSideProject.service.MailService;
 import com.example.WebSideProject.service.UserService;
-import com.example.WebSideProject.service.WeatherService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
+import java.time.LocalDate;
+import java.time.LocalTime;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.List;
@@ -23,21 +24,32 @@ public class WeatherMailScheduler {
 
     private static final ZoneId KOREA_ZONE = ZoneId.of("Asia/Seoul");
 
-    private final WeatherService weatherService;
     private final UserService userService;
     private final MailService mailService;
 
-    /**
-     * Checks every minute so each subscriber can choose an exact delivery time.
-     * The repository query only loads users due in this minute, so this does not
-     * fan out weather API calls for the entire subscriber base.
-     */
+    // The local set keeps a slow preparation out of the queue on the next tick.
+    // The cross-instance, persistent claim still belongs to MailDispatchGate.
+    private record Pending(Long id, WeatherPeriod period, LocalDateTime due) {}
+    private final java.util.Set<Pending> preparing = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    // A short lookback covers missed ticks and preparation failures. The row gate
+    // claims each dated slot after rendering, even across concurrent schedulers.
     @Scheduled(cron = "0 * * * * *", zone = "Asia/Seoul")
-    @SchedulerLock(name = "weather-mail-custom-schedule", lockAtLeastFor = "PT1M", lockAtMostFor = "PT5M")
+    @SchedulerLock(name = "weather-mail-custom-schedule", lockAtLeastFor = "PT5S", lockAtMostFor = "PT5M")
     public void sendScheduledWeatherMail() {
         LocalDateTime now = LocalDateTime.now(KOREA_ZONE).withSecond(0).withNano(0);
+        runDue(now);
+    }
+
+    void runDue(LocalDateTime now) {
+        LocalDateTime start = now.minusMinutes(MailDispatchGate.RECOVERY_MINUTES);
         for (WeatherPeriod period : WeatherPeriod.values()) {
-            sendDueWeatherMailByPeriod(period, now);
+            if (start.toLocalDate().isBefore(now.toLocalDate())) {
+                sendDue(period, start.toLocalDate(), start.toLocalTime(), LocalTime.of(23, 59));
+                sendDue(period, now.toLocalDate(), LocalTime.MIDNIGHT, now.toLocalTime());
+            } else {
+                sendDue(period, now.toLocalDate(), start.toLocalTime(), now.toLocalTime());
+            }
         }
     }
 
@@ -64,53 +76,41 @@ public class WeatherMailScheduler {
     }
 
     public void sendWeatherMailByPeriod(WeatherPeriod period) {
-        log.info("=== {} 날씨 메일 발송 시작 ===", period.getLabel());
-
-        List<User> subscribers = userService.getSubscribedUsers();
-        log.info("구독자 수: {}명", subscribers.size());
-
-        for (User user : subscribers) {
-            if (!isEnabledForPeriod(user, period)) {
-                continue;
-            }
-
-            try {
-                WeatherDto weather = weatherService.getWeather(user.getNx(), user.getNy(), period, user.getLocationName());
-                mailService.sendWeatherMail(user, weather);
-            } catch (Exception e) {
-                log.error("사용자 메일 처리 중 오류 발생: userId={}", user.getId(), e);
-            }
-        }
-
-        log.info("=== {} 날씨 메일 발송 완료 ===", period.getLabel());
-    }
-
-    private void sendDueWeatherMailByPeriod(WeatherPeriod period, LocalDateTime now) {
-        List<User> subscribers = userService.getDueSubscribedUsers(period, now.toLocalTime());
-        if (subscribers.isEmpty()) {
-            return;
-        }
-
-        log.info("사용자 지정 {} 날씨 메일 발송 시작: dueUsers={}", period.getLabel(), subscribers.size());
-        for (User user : subscribers) {
-            try {
-                WeatherDto weather = weatherService.getWeather(
-                        user.getNx(), user.getNy(), period, user.getLocationName());
-                if (!userService.claimScheduledMail(user.getId(), period, now.toLocalDate())) {
-                    continue;
-                }
-                mailService.sendWeatherMail(user, weather);
-            } catch (Exception e) {
-                log.error("사용자 지정 메일 처리 중 오류 발생: userId={}, period={}", user.getId(), period, e);
+        long cursor = 0;
+        while (true) {
+            List<User> users = userService.activePage(cursor, false);
+            if (users.isEmpty()) return;
+            for (User user : users) {
+                cursor = user.getId();
+                if (user.isEnabledFor(period)) enqueue(user, period, null);
             }
         }
     }
 
-    private boolean isEnabledForPeriod(User user, WeatherPeriod period) {
-        return switch (period) {
-            case MORNING -> user.isMorningEnabled();
-            case AFTERNOON -> user.isAfternoonEnabled();
-            case EVENING -> user.isEveningEnabled();
-        };
+    private void sendDue(WeatherPeriod period, LocalDate date, LocalTime start, LocalTime end) {
+        long cursor = 0;
+        while (true) {
+            List<User> users = userService.duePage(period, date, start, end, cursor);
+            if (users.isEmpty()) return;
+            for (User user : users) {
+                cursor = user.getId();
+                LocalDateTime due = date.atTime(user.getNotificationTime(period));
+                if (MailDispatchGate.eligibleSince(user, due)) enqueue(user, period, due);
+            }
+        }
+    }
+
+    private void enqueue(User user, WeatherPeriod period, LocalDateTime due) {
+        var pending = new Pending(user.getId(), period, due);
+        if (!preparing.add(pending)) return;
+        try {
+            mailService.sendScheduledMail(user, period, due).whenComplete((ignored, failure) -> {
+                preparing.remove(pending);
+                if (failure != null) log.warn("메일 작업 처리 오류 ({})", failure.getClass().getSimpleName());
+            });
+        } catch (RuntimeException failure) {
+            preparing.remove(pending);
+            log.warn("메일 작업 등록 실패 ({})", failure.getClass().getSimpleName());
+        }
     }
 }

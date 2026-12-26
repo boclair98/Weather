@@ -87,7 +87,8 @@
 
             <tr th:if="${!briefing.details.isEmpty()}"><td class="letter-pad" style="padding:0 32px 28px;">
                 <h2 style="margin:0 0 12px;color:#172330;font-size:18px;line-height:28px;letter-spacing:-.5px;font-weight:700;">조금 더 살펴보면</h2>
-                <div th:each="detail : ${briefing.details}" style="padding:11px 0;border-top:1px solid #e2e9ef;">
+                <a href="https://www.weather.go.kr/w/special-report/overall.do" style="font-size:14px;line-height:32px;color:#075e9b">기상청 특보 상세 보기</a>
+                      <div th:each="detail : ${briefing.details}" style="padding:11px 0;border-top:1px solid #e2e9ef;">
                     <div th:text="${detail.label}" style="color:#172330;font-size:14px;line-height:23px;font-weight:650;">항목</div>
                     <div th:text="${detail.text}" style="padding-top:2px;color:#526577;font-size:14px;line-height:23px;word-break:keep-all;overflow-wrap:anywhere;">확인된 자료</div>
                 </div>
@@ -107,9 +108,12 @@
                     <th:block th:if="${!briefing.hourlySourceLabel.isEmpty()}"><span th:text="${briefing.hourlySourceLabel}">시간별 예보 출처 시각</span><br></th:block>
                     대기질은 예보가 아닌 측정자료예요. 모든 시각은 한국 시간(KST) 기준이에요.
                 </div>
+                <div th:if="${unsubscribeUrl == null}" style="padding-top:16px;color:#526577;font-size:14px;">관리자가 요청한 테스트 메일입니다.</div>
+                <th:block th:if="${unsubscribeUrl != null}">
                 <div style="padding-top:16px;color:#526577;font-size:12px;line-height:21px;word-break:keep-all;overflow-wrap:anywhere;"><span th:text="${email}">수신 이메일</span>로 신청한 날씨 편지예요.</div>
                 <a th:href="${dashboardUrl}" href="https://weather.coders.kr" style="display:inline-block;padding:12px 16px 12px 0;color:#2878a4;font-size:13px;line-height:21px;text-decoration:underline;">알림 설정 관리</a>
                 <a th:href="${unsubscribeUrl}" style="display:inline-block;padding:12px 0;color:#526577;font-size:13px;line-height:21px;text-decoration:underline;">날씨 알림 그만 받기</a>
+                </th:block>
             </td></tr>
         </table>
     </td></tr>

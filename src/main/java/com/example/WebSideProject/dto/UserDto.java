@@ -49,15 +49,16 @@ public class UserDto {
         private List<@Email(message = "올바른 이메일 형식이 아닙니다") @Size(max = 254, message = "이메일은 254자 이하여야 합니다") String> emails;
 
         @Min(value = 1, message = "위치를 선택해주세요")
-        @Max(value = 200, message = "올바른 위치를 선택해주세요")
-        private int nx = 60;
+        @Max(value = 149, message = "올바른 위치를 선택해주세요")
+        private int nx;
 
         @Min(value = 1, message = "위치를 선택해주세요")
-        @Max(value = 300, message = "올바른 위치를 선택해주세요")
-        private int ny = 127;
+        @Max(value = 253, message = "올바른 위치를 선택해주세요")
+        private int ny;
 
         @Size(max = 200, message = "위치명은 200자 이하여야 합니다")
-        private String locationName = "서울특별시 중구";
+        @NotBlank(message = "수신 지역을 선택해주세요")
+        private String locationName;
 
         private Double latitude;
 
@@ -117,11 +118,11 @@ public class UserDto {
         private Double longitude;
 
         @Min(value = 1, message = "위치를 선택해주세요")
-        @Max(value = 200, message = "올바른 위치를 선택해주세요")
+        @Max(value = 149, message = "올바른 위치를 선택해주세요")
         private int nx;
 
         @Min(value = 1, message = "위치를 선택해주세요")
-        @Max(value = 300, message = "올바른 위치를 선택해주세요")
+        @Max(value = 253, message = "올바른 위치를 선택해주세요")
         private int ny;
     }
 
@@ -208,6 +209,27 @@ public class UserDto {
         private String name;
         private String email;
         private boolean subscribed;
+        private boolean paused;
+
+        @com.fasterxml.jackson.annotation.JsonIgnore
+        private java.time.LocalDate lastMorningMailDate;
+        @com.fasterxml.jackson.annotation.JsonIgnore
+        private java.time.LocalDate lastAfternoonMailDate;
+        @com.fasterxml.jackson.annotation.JsonIgnore
+        private java.time.LocalDate lastEveningMailDate;
+
+        /** A resubscription preview must not offer a slot already processed today. */
+        public java.time.LocalDate getProcessedOn() { return java.time.LocalDate.now(java.time.ZoneId.of("Asia/Seoul")); }
+
+        public java.util.List<String> getProcessedToday() {
+            var today = getProcessedOn();
+            java.util.List<String> periods = new java.util.ArrayList<>(3);
+            if (today.equals(lastMorningMailDate)) periods.add("morning");
+            if (today.equals(lastAfternoonMailDate)) periods.add("afternoon");
+            if (today.equals(lastEveningMailDate)) periods.add("evening");
+            return java.util.List.copyOf(periods);
+        }
+
         private String locationName;
         private Double latitude;
         private Double longitude;

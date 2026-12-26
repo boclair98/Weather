@@ -3,10 +3,10 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const source = fs.readFileSync(path.join(__dirname, '../src/main/resources/static/service-worker-v17.js'), 'utf8');
+const source = fs.readFileSync(path.join(__dirname, '../src/main/resources/static/service-worker-v18.js'), 'utf8');
 const currentCache = source.match(/const CACHE_NAME = "([^"]+)"/)[1];
 const origin = 'https://weather.example.test';
-const asset = '/weather.css?v=20261122-status-contrast-v1';
+const asset = '/weather.css?v=20261227-1';
 const tick = () => new Promise(setImmediate);
 function deferred() {
     let resolve, reject;
@@ -81,6 +81,11 @@ async function run() {
         await h.dispatch('install').settle();
         assert.equal(h.calls.addAll.length, 1);
         assert.ok(h.calls.addAll[0].includes('/offline.html'));
+    const page = fs.readFileSync(path.join(__dirname, '../src/main/resources/templates/index.html'), 'utf8');
+    const scripts = [...page.matchAll(/(?:href|src)="(\/weather[-\w]+\.(?:css|js)\?v=[^"]+)"/g)];
+    assert.ok(scripts.length >= 7);
+    for (const [,url] of scripts) assert.ok(h.calls.addAll[0].includes(url), url);
+    for (const url of h.calls.addAll[0]) assert.ok(fs.existsSync(path.join(__dirname, '../src/main/resources/static',url.split('?')[0])),url);
         assert.ok(!h.calls.addAll[0].includes('/'));
         assert.ok(h.calls.addAll[0].every(url => !url.startsWith('/api/') && !url.includes('emailVerified')));
         assert.deepEqual(h.calls.open, [currentCache]);

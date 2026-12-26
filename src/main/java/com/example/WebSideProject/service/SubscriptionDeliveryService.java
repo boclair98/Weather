@@ -32,9 +32,8 @@ public class SubscriptionDeliveryService {
         UserDto.Response subscription = userService.findCurrentSubscription(codersUserId)
                 .orElseThrow(() -> new IllegalArgumentException("현재 계정에 연결된 구독이 없습니다."));
         ZonedDateTime now = ZonedDateTime.now(KOREA_ZONE);
-        String nextScheduledAt = subscription.isSubscribed()
-                ? nextScheduledAt(subscription, now).toOffsetDateTime().toString()
-                : null;
+        ZonedDateTime next = subscription.isSubscribed() ? nextScheduledAt(subscription, now) : null;
+        String nextScheduledAt = next == null ? null : next.toOffsetDateTime().toString();
         List<DeliveryOverviewDto.DeliveryAttempt> recent = historyRepository
                 .findTop5ByUserEmailOrderBySentAtDesc(subscription.getEmail()).stream()
                 .map(this::toAttempt)
@@ -44,17 +43,17 @@ public class SubscriptionDeliveryService {
 
     static ZonedDateTime nextScheduledAt(UserDto.Response subscription, ZonedDateTime now) {
         List<ZonedDateTime> candidates = new ArrayList<>(3);
-        addCandidate(candidates, subscription.isMorningEnabled(), subscription.getMorningTime(), now);
-        addCandidate(candidates, subscription.isAfternoonEnabled(), subscription.getAfternoonTime(), now);
-        addCandidate(candidates, subscription.isEveningEnabled(), subscription.getEveningTime(), now);
-        return candidates.stream().min(Comparator.naturalOrder())
-                .orElseThrow(() -> new IllegalStateException("설정된 알림 시간이 없습니다."));
+        addCandidate(candidates, subscription.isMorningEnabled(), subscription.getMorningTime(), subscription.getLastMorningMailDate(), now);
+        addCandidate(candidates, subscription.isAfternoonEnabled(), subscription.getAfternoonTime(), subscription.getLastAfternoonMailDate(), now);
+        addCandidate(candidates, subscription.isEveningEnabled(), subscription.getEveningTime(), subscription.getLastEveningMailDate(), now);
+        return candidates.stream().min(Comparator.naturalOrder()).orElse(null);
     }
 
-    private static void addCandidate(List<ZonedDateTime> candidates, boolean enabled, LocalTime time, ZonedDateTime now) {
+    private static void addCandidate(List<ZonedDateTime> candidates, boolean enabled, LocalTime time,
+                                     java.time.LocalDate claimed, ZonedDateTime now) {
         if (!enabled || time == null) return;
         ZonedDateTime candidate = now.toLocalDate().atTime(time).atZone(KOREA_ZONE);
-        if (!candidate.isAfter(now)) candidate = candidate.plusDays(1);
+        if (!candidate.isAfter(now) || candidate.toLocalDate().equals(claimed)) candidate = candidate.plusDays(1);
         candidates.add(candidate);
     }
 

@@ -21,7 +21,7 @@ import static org.mockito.Mockito.when;
 
 class WeatherSafetyServiceTest {
 
-    private final WeatherSafetyService service = new WeatherSafetyService(new RestTemplate());
+    private final WeatherSafetyService service = new WeatherSafetyService(new RestTemplate(), TestProviderReads.direct());
 
     @Test
     void parsesMaximumUvForRequestedDate() {
@@ -36,21 +36,61 @@ class WeatherSafetyServiceTest {
     }
 
     @Test
+    void sharesTheUvSourceAcrossAllThreeDaysWithoutApplyingNoonValuesToNight() {
+        RestTemplate rest = mock(RestTemplate.class);
+        when(rest.getForObject(any(URI.class), eq(String.class))).thenReturn("""
+                {"response":{"body":{"items":{"item":[{
+                    "date":"2026122700","h0":"0","h12":"11","h21":"0","h36":"6"
+                }]}}}}
+                """);
+        var safety = new WeatherSafetyService(rest, TestProviderReads.direct());
+        ReflectionTestUtils.setField(safety, "clock", Clock.fixed(Instant.parse("2026-12-26T15:03:00Z"), ZoneOffset.UTC));
+        ReflectionTestUtils.setField(safety, "uvApiKey", "test-key");
+        ReflectionTestUtils.setField(safety, "pollenApiKey", "test-key");
+        ReflectionTestUtils.setField(safety, "uvBaseUrl", "https://weather.example.test/uv");
+        var day = safety.getSafetyInsight("서울 중구", 0);
+        var date = LocalDate.of(2026,12,27);
+        assertThat(day.uvAt(date.atTime(12, 15))).isEqualTo(11);
+        assertThat(day.uvAt(date.atTime(21, 0))).isZero();
+        assertThat(day.uvAt(date.atTime(19, 0))).isEqualTo(-1);
+        assertThat(safety.getSafetyInsight("서울 중구", 1).uvIndex()).isEqualTo(6);
+        assertThat(safety.getSafetyInsight("서울 중구", 2).uvIndex()).isEqualTo(-1);
+        verify(rest, times(1)).getForObject(any(URI.class), eq(String.class));
+    }
+
+    @Test
+    void warningPagesMustBeCompleteAndConsistentBeforeTheyCanBeReused() {
+        RestTemplate rest = mock(RestTemplate.class);
+        WeatherSafetyService safety = new WeatherSafetyService(rest, TestProviderReads.direct());
+        ReflectionTestUtils.setField(safety, "clock", Clock.fixed(Instant.parse("2026-12-27T02:00:00Z"), ZoneOffset.UTC));
+        ReflectionTestUtils.setField(safety, "warningApiKey", "test-only");
+        ReflectionTestUtils.setField(safety, "warningBaseUrl", "https://weather.example.test/warning");
+        String first = """
+                {"response":{"header":{"resultCode":"00"},"body":{"pageNo":1,"totalCount":2,"items":{"item":[
+                {"tmFc":"202612270800","t5":"202612270800","t6":"없음"}]}}}}
+                """;
+        String last = """
+                {"response":{"header":{"resultCode":"00"},"body":{"pageNo":2,"totalCount":2,"items":{"item":[
+                {"tmFc":"202612270900","t5":"202612270900","t6":"o 한파주의보 : 대전"}]}}}}
+                """;
+        when(rest.getForObject(any(URI.class), eq(String.class))).thenReturn(first,first,first,last);
+        assertThat(safety.getWarnings("대전 유성구").status()).isEqualTo("UNAVAILABLE");
+        assertThat(safety.getWarnings("대전 유성구").status()).isEqualTo("ACTIVE");
+        assertThat(safety.getWarnings("서울 강남구").status()).isEqualTo("NONE");
+        var requests = ArgumentCaptor.forClass(URI.class);
+        verify(rest, times(4)).getForObject(requests.capture(),eq(String.class));
+        assertThat(requests.getAllValues().get(3).getQuery()).contains("pageNo=2");
+    }
+
+    @Test
     void parsesPollenAndRegionalWarning() {
         String pollen = """
                 {"response":{"body":{"items":{"item":[{
                   "today":"0","tomorrow":"2","dayaftertomorrow":"3"
                 }]}}}}
                 """;
-        String warning = """
-                {"response":{"body":{"items":{"item":[{
-                  "t6":"o 폭염경보 : 경기도 일부, 서울\\r\\no 강풍주의보 : 제주도"
-                }]}}}}
-                """;
 
         assertThat(service.parsePollen(pollen, 1, "잡초류").level()).isEqualTo(2);
-        assertThat(service.parseWarning(warning, "서울").title()).isEqualTo("폭염경보");
-        assertThat(service.parseWarning(warning, "부산").title()).isEqualTo("-");
     }
 
     @Test
@@ -61,7 +101,7 @@ class WeatherSafetyServiceTest {
                   "date":"2026030100","h0":"2","today":"1","t6":"o 강풍주의보 : 서울"
                 }]}}}}
                 """);
-        WeatherSafetyService safety = new WeatherSafetyService(rest);
+        WeatherSafetyService safety = new WeatherSafetyService(rest, TestProviderReads.direct());
         ReflectionTestUtils.setField(safety, "clock",
                 Clock.fixed(Instant.parse("2026-02-28T15:05:00Z"), ZoneOffset.UTC));
         ReflectionTestUtils.setField(safety, "uvApiKey", "test-key");
@@ -74,11 +114,12 @@ class WeatherSafetyServiceTest {
         safety.getSafetyInsight("서울", 0);
 
         ArgumentCaptor<URI> requests = ArgumentCaptor.forClass(URI.class);
-        verify(rest, times(3)).getForObject(requests.capture(), eq(String.class));
+        verify(rest, times(4)).getForObject(requests.capture(), eq(String.class));
         assertThat(requests.getAllValues().get(0).getQuery()).contains("time=2026030100");
         assertThat(requests.getAllValues().get(1).getPath()).endsWith("/getOakPollenRiskIdxV3");
         assertThat(requests.getAllValues().get(1).getQuery()).contains("time=2026030100");
-        assertThat(requests.getAllValues().get(2).getQuery())
-                .contains("fromTmFc=20260301", "toTmFc=20260301");
+        assertThat(requests.getAllValues().get(2).getPath()).endsWith("/getPinePollenRiskIdxV3");
+        assertThat(requests.getAllValues().get(3).getQuery())
+                .contains("fromTmFc=20260223", "toTmFc=20260301");
     }
 }

@@ -7,6 +7,7 @@ import com.example.WebSideProject.Enum.TemperatureSensitivity;
 import com.example.WebSideProject.Enum.WeatherPeriod;
 import com.example.WebSideProject.dto.DailyWeatherDto;
 import com.example.WebSideProject.dto.WeatherDto;
+import com.example.WebSideProject.dto.WarningReport;
 import com.example.WebSideProject.dto.WeatherDecisionDto;
 import com.example.WebSideProject.dto.HourlyWeatherDto;
 import com.example.WebSideProject.dto.CurrentWeatherDto;
@@ -21,21 +22,22 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-import java.util.concurrent.TimeUnit;
 
 @RestController
 @RequestMapping("/api/weather")
 @RequiredArgsConstructor
 public class WeatherController {
 
-    private static final CacheControl WEATHER_CACHE = CacheControl
-            .maxAge(5, TimeUnit.MINUTES)
-            .staleWhileRevalidate(10, TimeUnit.MINUTES)
-            .staleIfError(30, TimeUnit.MINUTES)
-            .cachePublic();
+    private static final CacheControl WEATHER_CACHE = CacheControl.noStore();
 
     private final WeatherService weatherService;
     private final WeatherPlannerService weatherPlannerService;
+
+    @GetMapping("/warnings")
+    public ResponseEntity<WarningReport> warnings(@RequestParam String locationName) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(weatherService.getWarnings(locationName));
+    }
 
     @GetMapping("/current")
     public ResponseEntity<CurrentWeatherDto> getCurrentWeather(
@@ -44,7 +46,7 @@ public class WeatherController {
             @RequestParam(required = false) String locationName
     ) {
         return ResponseEntity.ok()
-                .cacheControl(CacheControl.maxAge(5, TimeUnit.MINUTES).cachePublic())
+                .cacheControl(WEATHER_CACHE)
                 .body(weatherService.getCurrentWeather(nx, ny, locationName));
     }
 
@@ -80,6 +82,19 @@ public class WeatherController {
                 .cacheControl(WEATHER_CACHE)
                 .body(weatherService.getDailyWeather(nx, ny, locationName, dayOffset)
                         .withStylePreference(ageGroup, gender, temperatureSensitivity, activityType));
+    }
+
+    @GetMapping("/mail-preview")
+    public ResponseEntity<com.example.WebSideProject.dto.WeatherMailBriefingDto> previewMail(
+            @RequestParam int nx,
+            @RequestParam int ny,
+            @RequestParam String locationName,
+            @RequestParam(defaultValue = "0") int dayOffset,
+            @RequestParam(defaultValue = "NONE") TemperatureSensitivity temperatureSensitivity,
+            @RequestParam(defaultValue = "DAILY") ActivityType activityType
+    ) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(weatherService.previewMail(nx, ny, locationName, dayOffset, temperatureSensitivity, activityType));
     }
 
     @GetMapping("/planner")
@@ -119,12 +134,14 @@ public class WeatherController {
             @RequestParam(required = false) String targetDate,
             @RequestParam(defaultValue = "18:00") String targetTime,
             @RequestParam(defaultValue = "90") int flexMinutes,
-            @RequestParam(defaultValue = "60") int durationMinutes
+            @RequestParam(defaultValue = "60") int durationMinutes,
+            @RequestParam(defaultValue = "NONE") TemperatureSensitivity temperatureSensitivity,
+            @RequestParam(defaultValue = "DAILY") ActivityType activityType
     ) {
         return ResponseEntity.ok()
                 .cacheControl(WEATHER_CACHE)
                 .body(weatherService.getDecisionWindow(
-                        nx, ny, locationName, targetDate, targetTime, flexMinutes, durationMinutes
+                        nx, ny, locationName, targetDate, targetTime, flexMinutes, durationMinutes, temperatureSensitivity, activityType
                 ));
     }
 

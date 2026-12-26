@@ -19,6 +19,16 @@ class CurrentWeatherDtoTest {
     }
 
     @Test
+    void windAndPrecipitationFavorWaterproofClothing() {
+        for (String precipitation : java.util.List.of("비", "눈", "비 또는 눈")) {
+            var conditions = CurrentWeatherDto.of(
+                    "서울", "2026-12-25T11:00+09:00", 2, 65, 8.0, "1.2", precipitation
+            );
+            assertThat(conditions.advice()).contains("방수 겉옷").doesNotContain("우산");
+        }
+    }
+
+    @Test
     void keepsTheCurrentWeatherHeadlineSeparateFromTemperatureAndFeelsLike() {
         CurrentWeatherDto weather = CurrentWeatherDto.of(
                 "을지로3가역", "2026-08-13T14:00+09:00", 22.8, 33, 1.3, "0", "없음"
@@ -43,7 +53,8 @@ class CurrentWeatherDtoTest {
         ).asFallback();
 
         assertThat(fallback.fallback()).isTrue();
-        assertThat(fallback.advice()).startsWith("원천 연결이 지연되어 마지막 정상 실황입니다.");
+        assertThat(fallback.advice()).contains("마지막으로 확인된 관측", "최신 자료");
+        assertThat(fallback.observedAt()).isEqualTo("2026-08-13T14:00+09:00");
         assertThat(fallback.temperature()).isEqualTo(24.0);
     }
 

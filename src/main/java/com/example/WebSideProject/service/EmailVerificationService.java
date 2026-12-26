@@ -29,38 +29,93 @@ public class EmailVerificationService {
 
     private final EmailVerificationChallengeRepository challengeRepository;
     private final MailService mailService;
+    // Retain only the short cooldown on this instance after an early deletion.
+    private final com.github.benmanes.caffeine.cache.Cache<String, LocalDateTime> deletedCooldowns =
+            com.github.benmanes.caffeine.cache.Caffeine.newBuilder()
+                    .maximumSize(5000).expireAfterWrite(Duration.ofSeconds(RESEND_COOLDOWN_SECONDS)).build();
+
+    @org.springframework.beans.factory.annotation.Value("${coders.identity.required:false}")
+    private boolean identityRequired;
+
+    /** Restoring the form neither verifies a code nor authorizes a subscription. */
+    public java.util.Optional<VerificationResponse> pendingForOwner(String ownerId) {
+        if (ownerId == null || ownerId.isBlank()) throw new SecurityException("로그인 후 이용해주세요.");
+        String owner = ownerId.trim();
+        return challengeRepository.findByActiveOwnerAndConsumedAtIsNullAndExpiresAtAfter(owner, LocalDateTime.now())
+                .filter(challenge -> owner.equals(challenge.getOwnerId()))
+                .filter(challenge -> challenge.getFailedAttempts() < MAX_CODE_ATTEMPTS)
+                .map(challenge -> new VerificationResponse(challenge.getEmail(), challenge.getExpiresAt(),
+                        "이메일로 받은 번호를 다시 입력해주세요."));
+    }
+
+    @Transactional
+    public void deleteForOwner(String ownerId) {
+        if (ownerId == null || ownerId.isBlank()) return;
+        challengeRepository.findFirstByOwnerIdOrderByCreatedAtDesc(ownerId).ifPresent(latest -> {
+            LocalDateTime issuedAt = latest.getCreatedAt();
+            if (issuedAt != null && issuedAt.plusSeconds(RESEND_COOLDOWN_SECONDS).isAfter(LocalDateTime.now())) {
+                deletedCooldowns.put(hash(ownerId), issuedAt);
+            }
+            challengeRepository.deleteAllForOwner(ownerId);
+        });
+    }
 
     @Transactional
     public VerificationResponse requestVerification(String ownerId, String email) {
         String normalizedEmail = normalizeEmail(email);
         String normalizedOwnerId = resolveOwnerId(ownerId, normalizedEmail);
         LocalDateTime now = LocalDateTime.now();
-        challengeRepository.findFirstByOwnerIdOrderByCreatedAtDesc(normalizedOwnerId)
-                .ifPresent(latest -> enforceResendCooldown(latest, now));
-        // A newly requested code always invalidates the previous one. This keeps
-        // multiple tabs or repeated requests from leaving several valid codes.
-        challengeRepository.deleteAllForOwner(normalizedOwnerId);
+        enforceResendCooldown(deletedCooldowns.getIfPresent(hash(normalizedOwnerId)), now);
+        // Deleting by owner here can erase a concurrent request which committed after
+        // an empty lookup. Replace only the row we locked. The unique slot covers
+        // the first issuance, where there is no existing row to lock.
+        challengeRepository.findFirstByOwnerIdOrderByCreatedAtDesc(normalizedOwnerId).ifPresent(latest -> {
+            enforceResendCooldown(latest.getCreatedAt(), now);
+            challengeRepository.delete(latest);
+            challengeRepository.flush();
+        });
 
         String verificationCode = generateVerificationCode();
         LocalDateTime expiresAt = now.plusMinutes(TOKEN_TTL_MINUTES);
-        challengeRepository.save(EmailVerificationChallenge.issue(
+        EmailVerificationChallenge issued = EmailVerificationChallenge.issue(
                 normalizedOwnerId,
                 normalizedEmail,
                 hashCode(normalizedOwnerId, normalizedEmail, verificationCode),
                 expiresAt
-        ));
-
-        mailService.sendEmailVerificationMail(normalizedEmail, verificationCode);
+        );
+        challengeRepository.save(issued);
+        sendAfterCommit(issued.getId(), normalizedEmail, verificationCode);
 
         return new VerificationResponse(
                 normalizedEmail,
                 expiresAt,
-                "인증번호를 보냈습니다. 메일에서 6자리 번호를 확인해 15분 안에 입력해주세요."
+                "발송을 요청했어요. 이메일로 받은 6자리 번호를 15분 안에 입력해주세요."
         );
     }
 
-    private void enforceResendCooldown(EmailVerificationChallenge latest, LocalDateTime now) {
-        LocalDateTime createdAt = latest.getCreatedAt();
+    @org.springframework.scheduling.annotation.Scheduled(cron = "20 */10 * * * *", zone = "Asia/Seoul")
+    @net.javacrumbs.shedlock.spring.annotation.SchedulerLock(name = "weather-email-cleanup", lockAtMostFor = "PT2M")
+    @Transactional
+    public void removeObsoleteChallenges() {
+        LocalDateTime now = LocalDateTime.now();
+        // Keep the resend limit even for a code used immediately.
+        challengeRepository.deleteObsolete(now, now.minusSeconds(RESEND_COOLDOWN_SECONDS));
+    }
+
+    private void sendAfterCommit(Long id, String email, String code) {
+        if (!org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+            mailService.sendEmailVerificationMail(id, email, code);
+            return;
+        }
+        org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                new org.springframework.transaction.support.TransactionSynchronization() {
+                    @Override public void afterCommit() {
+                        mailService.sendEmailVerificationMail(id, email, code);
+                    }
+                });
+    }
+
+    private void enforceResendCooldown(LocalDateTime createdAt, LocalDateTime now) {
         if (createdAt == null) {
             return;
         }
@@ -216,6 +271,7 @@ public class EmailVerificationService {
         if (ownerId != null && !ownerId.isBlank()) {
             return ownerId.trim();
         }
+        if (identityRequired) throw new SecurityException("코더스 로그인 후 인증번호를 요청해주세요.");
         return hash(normalizeEmail(fallbackEmail));
     }
 
@@ -283,5 +339,10 @@ public class EmailVerificationService {
     }
 
     public record VerificationResponse(String email, LocalDateTime expiresAt, String message) {
+        @com.fasterxml.jackson.annotation.JsonProperty("expiresAtKst")
+        public java.time.OffsetDateTime expiresAtKst() {
+            return expiresAt.atZone(java.time.ZoneId.systemDefault())
+                    .withZoneSameInstant(java.time.ZoneId.of("Asia/Seoul")).toOffsetDateTime();
+        }
     }
 }

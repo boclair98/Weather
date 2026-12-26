@@ -69,4 +69,18 @@ class ExternalApiGuardTest {
             executor.shutdownNow();
         }
     }
+    @Test
+    void doesNotRepeatClientErrorsOrRateLimitResponses() {
+        var guard = new ExternalApiGuard(new SimpleMeterRegistry(), Runnable::run, Duration.ofSeconds(1));
+        var count = new AtomicInteger();
+        for (var status : java.util.List.of(org.springframework.http.HttpStatus.BAD_REQUEST,
+                org.springframework.http.HttpStatus.UNAUTHORIZED, org.springframework.http.HttpStatus.TOO_MANY_REQUESTS)) {
+            assertThatThrownBy(() -> guard.execute("test", () -> {
+                count.incrementAndGet();
+                throw new org.springframework.web.client.HttpClientErrorException(status);
+            })).isInstanceOf(ExternalApiGuard.ExternalApiUnavailableException.class);
+        }
+        assertThat(count).hasValue(3);
+        assertThat(guard.isCircuitOpen("test")).isFalse();
+    }
 }

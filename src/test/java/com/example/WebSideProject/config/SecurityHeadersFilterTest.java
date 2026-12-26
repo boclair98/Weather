@@ -13,6 +13,14 @@ class SecurityHeadersFilterTest {
     private final SecurityHeadersFilter filter = new SecurityHeadersFilter();
 
     @Test
+    void administrativeHistoryIsNeverCached() throws Exception {
+        var response = new MockHttpServletResponse();
+        filter.doFilter(new MockHttpServletRequest("GET", "/api/weather-mails/histories"), response,
+                mock(FilterChain.class));
+        assertThat(response.getHeader("Cache-Control")).isEqualTo("no-store");
+    }
+
+    @Test
     void addsBrowserIsolationAndHttpsHeaders() throws Exception {
         MockHttpServletRequest request = new MockHttpServletRequest("GET", "/");
         request.setSecure(true);
@@ -33,9 +41,10 @@ class SecurityHeadersFilterTest {
         assertThat(response.getHeader("Cross-Origin-Opener-Policy")).isEqualTo("same-origin");
     }
 
-    @Test
-    void preventsStaleServiceWorkerCaching() throws Exception {
-        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/service-worker.js");
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"/service-worker.js", "/service-worker-v17.js", "/service-worker-v18.js"})
+    void preventsStaleServiceWorkerCaching(String uri) throws Exception {
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", uri);
         MockHttpServletResponse response = new MockHttpServletResponse();
 
         filter.doFilter(request, response, mock(FilterChain.class));

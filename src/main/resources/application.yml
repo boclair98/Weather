@@ -1,4 +1,9 @@
 spring:
+  task:
+    scheduling:
+      pool:
+        size: 3
+
   config:
     import: optional:classpath:application-local.yml
 
@@ -34,6 +39,9 @@ spring:
       mail:
         smtp:
           auth: true
+          connectiontimeout: 5000
+          timeout: 10000
+          writetimeout: 10000
           starttls:
             enable: true
 
@@ -92,7 +100,7 @@ server:
   compression:
     enabled: true
     min-response-size: 1024
-    mime-types: text/html,text/css,application/javascript,application/json,text/plain
+    mime-types: text/html,text/css,text/javascript,application/javascript,application/json,text/plain
   tomcat:
     threads:
       max: ${SERVER_MAX_THREADS:200}

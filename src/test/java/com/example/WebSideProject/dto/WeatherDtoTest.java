@@ -12,14 +12,33 @@ import static org.assertj.core.api.Assertions.assertThat;
 class WeatherDtoTest {
 
     @Test
-    void forecastLabelIncludesSelectedPeriod() {
+    void neverRecommendsDangerousHoursAndPreservesSkyAlongsideSnow() {
+        WeatherDto sunny = WeatherDto.builder().tmp("18").pop("0").pty("0").sky("1").reh("55").wsd("1.2").build();
+        assertThat(sunny.canRecommend()).isTrue();
+        for (String temp : java.util.List.of("-11", "-10", "-8")) {
+            WeatherDto cold = sunny.toBuilder().tmp(temp).build();
+            assertThat(cold.getOutingScore()).isLessThan(60);
+            assertThat(cold.canRecommend()).isFalse();
+            assertThat(cold.getDetailedWeatherMessage()).contains("패딩").doesNotContain("가벼운");
+        }
+        assertThat(sunny.toBuilder().weatherWarningTitle("한파주의보").build().canRecommend()).isFalse();
+        assertThat(sunny.toBuilder().pm10Grade("3").build().canRecommend()).isFalse();
+        assertThat(sunny.toBuilder().wsd("8.0").build().canRecommend()).isFalse();
+        WeatherDto snow = sunny.toBuilder().sky("4").pty("3").build();
+        assertThat(snow.getCondition()).isEqualTo("흐림 · 눈");
+        assertThat(snow.canRecommend()).isFalse();
+        assertThat(snow.getFootwearAdvice()).contains("미끄럼");
+    }
+
+    @Test
+    void forecastLabelIncludesSelectedPeriodAndExactHour() {
         WeatherDto weather = WeatherDto.builder()
                 .date("20260606")
                 .time("2100")
                 .periodLabel("저녁")
                 .build();
 
-        assertThat(weather.getForecastLabel()).isEqualTo("06월 06일 저녁 예보");
+        assertThat(weather.getForecastLabel()).isEqualTo("06월 06일 저녁 21시 예보");
     }
 
     @Test
@@ -36,7 +55,8 @@ class WeatherDtoTest {
                 .build();
 
         assertThat(weather.getOutingScore()).isLessThan(60);
-        assertThat(weather.getUmbrellaAdvice()).contains("추천");
+        assertThat(weather.getUmbrellaAdvice()).contains("강풍", "방수 겉옷");
+        assertThat(weather.toBuilder().wsd("2.0").build().getUmbrellaAdvice()).contains("추천");
         assertThat(weather.getMaskAdvice()).contains("마스크");
     }
 
@@ -124,7 +144,7 @@ class WeatherDtoTest {
         assertThat(risky.isWindRisk()).isTrue();
         assertThat(risky.isAirQualityRisk()).isTrue();
         assertThat(risky.getSmartAlertSummary())
-                .contains("비·우산", "폭염", "대기질", "강풍");
+                .contains("강수·방수 겉옷", "더위", "대기질", "강풍");
     }
 
     @Test
@@ -191,10 +211,10 @@ class WeatherDtoTest {
                 .temperatureSensitivity(TemperatureSensitivity.COLD)
                 .build();
 
-        assertThat(normal.getRiskFactors()).isEmpty();
+        assertThat(normal.getPersonalizedFeelsLikeTemperature()).isEqualTo(3);
         assertThat(coldSensitive.getOutingScore()).isLessThan(normal.getOutingScore());
-        assertThat(coldSensitive.getPersonalizedFeelsLikeTemperature()).isEqualTo(4);
-        assertThat(coldSensitive.getRiskFactors().get(0).evidence()).contains("기온 7°C", "개인 체감 4°C");
+        assertThat(coldSensitive.getPersonalizedFeelsLikeTemperature()).isZero();
+        assertThat(coldSensitive.getRiskFactors().get(0).evidence()).contains("기온 7°C", "개인 체감 0°C");
     }
 
     @Test
@@ -229,7 +249,7 @@ class WeatherDtoTest {
                 .sourceFieldCount(6)
                 .build();
 
-        assertThat(warning.getDecisionHeadline()).isEqualTo("오늘은 안전을 먼저 챙겨요");
+        assertThat(warning.getDecisionHeadline()).isEqualTo("기상특보를 먼저 확인하세요");
         assertThat(warning.getDecisionDetail()).contains("폭염경보");
         assertThat(warning.getDataQualityLabel()).isEqualTo("원천자료 확인");
     }
@@ -297,6 +317,16 @@ class WeatherDtoTest {
     }
 
     @Test
+    void pastOrUndatedAirObservationsDoNotBecomeGoodAdvice() {
+        for (String state : java.util.List.of("DELAYED", "UNAVAILABLE", "UNKNOWN_TIME", "OBSERVATION_ONLY")) {
+            var weather = WeatherDto.builder().pm10Grade("1").pm25Grade("1").airQualityStatus(state).build();
+            assertThat(weather.getAirQualitySummary()).doesNotContain("좋음");
+            assertThat(weather.getAirQualityAdvice()).doesNotContain("좋은 편");
+            assertThat(weather.getMaskAdvice()).contains("재확인");
+        }
+    }
+
+    @Test
     void partialAirQualityKeepsKnownBadReadingsWithoutClaimingMissingReadingsAreGood() {
         var partialBad = WeatherDto.builder().pm10Value("90").pm10Grade("3").build();
         assertThat(partialBad.getAirQualitySummary()).contains("미세먼지 나쁨", "초미세먼지 정보 없음");
@@ -306,5 +336,23 @@ class WeatherDtoTest {
         assertThat(partialGood.getAirQualityAdvice()).contains("일부 없을");
         assertThat(partialGood.getMaskAdvice()).contains("재확인");
         assertThat(partialGood.toBuilder().pm25Grade("-").build().getAirQualityAdvice()).doesNotContain("좋은 편");
+    }
+    @Test
+    void onlyTheMeasurementsNeededForAnApparentTemperatureAreRequired() {
+        WeatherDto point = WeatherDto.builder().tmp("-11").wsd("4").reh("70").build();
+        assertThat(point.getPersonalizedFeelsLikeTemperature()).isLessThan(-11);
+        assertThat(point.getOutingScore()).isNegative();
+        assertThat(point.toBuilder().wsd(null).build().getPersonalizedFeelsLikeTemperature()).isNull();
+        assertThat(point.toBuilder().reh("-").build().getPersonalizedFeelsLikeTemperature()).isNull();
+        assertThat(point.toBuilder().wsd("-").build().getRiskFactors().get(0).evidence()).contains("체감 자료 부족");
+    }
+
+    @Test
+    void noUmbrellaAdviceConflictsWithRainAndStrongWind() {
+        WeatherDto rain = WeatherDto.builder().tmp("19").wsd("8").reh("60").pop("80").sky("4").pty("1").build();
+        assertThat(rain.getEssentials()).contains("방수 겉옷").doesNotContain("우산");
+        assertThat(rain.getDecisionHeadline()).contains("방수 겉옷");
+        assertThat(rain.getDetailedWeatherMessage() + rain.getSummaryMessage()
+                + rain.getRiskFactors() + rain.getUmbrellaAdvice()).doesNotContain("우산");
     }
 }

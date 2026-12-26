@@ -23,5 +23,8 @@ public record HourlyWeatherDto(
             Double windSpeed,
             String sky
     ) {
+        public String getCondition() {
+            return WeatherCondition.describe(sky, precipitation);
+        }
     }
 }

@@ -11,6 +11,7 @@ import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -58,19 +59,41 @@ public record WeatherMailBriefingDto(
         LocalDateTime now = LocalDateTime.now(clock.withZone(KOREA_ZONE));
         LocalDate targetDate = parseDate(weather.getDate());
         LocalTime targetTime = parseTime(weather.getTime());
-        List<TimedHour> upcoming = upcoming(hourly, targetDate, now);
+        boolean issueMismatch = hourly != null && hourly.provenance() != null
+                && differentIssues(weather.getForecastIssuedAt(), hourly.provenance().forecastIssuedAt());
+        List<TimedHour> upcoming = issueMismatch ? List.of() : upcoming(hourly, targetDate, now);
         List<Hour> hours = upcoming.stream().limit(6).map(point -> new Hour(
                 point.time().format(DateTimeFormatter.ofPattern("HH:mm")),
-                hourCondition(point.source()),
+                point.source().getCondition(),
                 number(point.source().temperature(), "°C"),
                 point.source().precipitationProbability() == null
                         ? MISSING : "강수 " + point.source().precipitationProbability() + "%"
         )).toList();
 
         List<Detail> details = new ArrayList<>();
-        if (weather.isOfficialWarningRisk()) {
+        WarningReport report = weather.getWarningReport();
+        if (report != null && !report.alerts().isEmpty()) {
+            for (WarningReport.Alert alert : report.alerts()) {
+                details.add(new Detail(alert.title() + (alert.confirmed() ? "" : " · 적용 구역 확인 필요"),
+                        alert.area() + " · 발표 " + sourceTime(alert.announcedAt()) + " · 발효 "
+                                + sourceTime(alert.effectiveAt()) + " · 현황 기준 " + sourceTime(report.referenceAt())
+                                + (alert.endsAt() == null ? "" : " · 종료 " + sourceTime(alert.endsAt()))));
+            }
+        } else if (weather.isOfficialWarningRisk()) {
             details.add(new Detail("기상특보", weather.getWeatherWarningTitle()
                     + (present(weather.getWeatherWarningDetails()) ? " · " + weather.getWeatherWarningDetails() : "")));
+        } else if (report != null) {
+            details.add(new Detail("기상특보", "NONE".equals(report.status())
+                    ? "해당 지역 특보 없음 · 현황 기준 " + sourceTime(report.referenceAt())
+                    : "조회하지 못했어요. 기상청에서 확인해주세요."));
+        }
+        if (weather.getRangeSource() != null) {
+            var source = weather.getRangeSource();
+            details.add(new Detail("하루 " + source.fields(), "기상청 발표 " + sourceTime(source.issuedAt())
+                    + " · 조회 " + sourceTime(source.fetchedAt())));
+        }
+        if (weather.hasTemperatureData()) {
+            details.add(new Detail("옷차림과 남은 시간 준비물", packing(weather, upcoming)));
         }
         if (numeric(weather.getWsd()) || numeric(weather.getReh())) {
             details.add(new Detail("바람과 습도", "바람 " + metric(weather.getWsd(), "m/s")
@@ -79,13 +102,16 @@ public record WeatherMailBriefingDto(
         if (numeric(weather.getPm10Value()) || numeric(weather.getPm25Value())) {
             details.add(new Detail("공기질 수치", "미세먼지 " + metric(weather.getPm10Value(), "㎍/㎥")
                     + " · 초미세먼지 " + metric(weather.getPm25Value(), "㎍/㎥")
-                    + (present(weather.getAirQualityStation()) ? " · " + weather.getAirQualityStation() + " 측정소" : "")));
+                    + (present(weather.getAirQualityStation()) ? " · " + weather.getAirQualityStation() + " 측정소" : " · 측정소 미확인")
+                    + " · 측정 " + sourceTime(weather.getAirQualityObservedAt())));
         }
         if (weather.getUvIndex() >= 0) {
             details.add(new Detail("자외선", weather.getUvDisplay()));
         }
 
-        String hourlyNotice = hours.isEmpty()
+        String hourlyNotice = issueMismatch
+                ? "발표 시각이 바뀌어 시간별 예보를 제외했어요. 최신 예보는 사이트에서 확인해 주세요."
+                : hours.isEmpty()
                 ? targetDate != null && targetDate.isBefore(now.toLocalDate())
                     ? "지난 날짜의 예보예요. 최신 시간별 예보는 사이트에서 확인해 주세요."
                     : "앞으로의 시간별 예보를 불러오지 못했어요. 확인된 예보는 위에 남겨두었어요."
@@ -94,14 +120,14 @@ public record WeatherMailBriefingDto(
                 ? "최저 " + metric(weather.getTmn(), "°") + " · 최고 " + metric(weather.getTmx(), "°")
                 : "예보 기온 " + metric(weather.getTmp(), "°C");
         boolean fallback = weather.isFallbackData()
-                || hourly != null && hourly.provenance() != null && hourly.provenance().fallback();
+                || !hours.isEmpty() && hourly.provenance() != null && hourly.provenance().fallback();
         String day = relativeDay(targetDate, now.toLocalDate());
         return new WeatherMailBriefingDto(
                 targetDate == null ? "예보 날짜 확인 필요" : targetDate.format(DATE_LABEL),
                 day == null ? "선택한 날의 날씨 편지" : day + "의 날씨 편지",
                 day == null ? "예보 핵심" : day + "의 핵심",
                 targetTime == null ? "예보 시각 확인 필요" : targetTime.format(DateTimeFormatter.ofPattern("HH:mm")) + " 예보",
-                headline(weather, upcoming, targetDate, targetTime, now), metric(weather.getTmp(), "°C"), condition(weather.getPty(), weather.getSky()),
+                headline(weather, upcoming, targetDate, targetTime, now), metric(weather.getTmp(), "°C"), weather.getCondition(),
                 range, precipitationSummary(weather, upcoming), airQuality(weather), hours, hourlyNotice,
                 List.copyOf(details), sourceTime(weather.getForecastIssuedAt()), sourceTime(weather.getDataFetchedAt()),
                 !hours.isEmpty() && hourly.provenance() != null
@@ -127,8 +153,10 @@ public record WeatherMailBriefingDto(
         text.append("\n\n예보 발표: ").append(issuedAtLabel).append("\n자료 조회: ").append(fetchedAtLabel)
                 .append(hourlySourceLabel.isEmpty() ? "" : "\n" + hourlySourceLabel)
                 .append("\n모든 시각은 한국 시간(KST) 기준입니다.")
-                .append("\n\n날씨 자세히 보기: ").append(dashboardUrl)
-                .append("\n날씨 알림 그만 받기: ").append(unsubscribeUrl);
+                .append("\n기상청 특보 확인 · ").append(WarningReport.SOURCE)
+                .append("\n\n날씨 자세히 보기: ").append(dashboardUrl);
+        if (unsubscribeUrl != null) text.append("\n날씨 알림 그만 받기: ").append(unsubscribeUrl);
+        else text.append("\n관리자가 요청한 테스트 메일입니다.");
         return text.toString();
     }
 
@@ -147,12 +175,13 @@ public record WeatherMailBriefingDto(
                                    LocalDate date, LocalTime time, LocalDateTime now) {
         if (weather.isOfficialWarningRisk()) return "기상특보를 먼저 확인해 주세요.";
         TimedHour rain = upcoming.stream().filter(point -> rainRisk(point.source())).findFirst().orElse(null);
-        if (rain != null) return rain.time().getHour() + "시 무렵, 비나 눈에 대비해 주세요.";
+        if (rain != null) return rain.time().getHour() + "시 " + rainLabel(rain.source()) + " · 외출 준비를 확인하세요.";
         boolean selectedForecastUpcoming = date != null && time != null
                 && !LocalDateTime.of(date, time).isBefore(now.truncatedTo(ChronoUnit.MINUTES));
         if (selectedForecastUpcoming && (numeric(weather.getPop()) && Double.parseDouble(weather.getPop()) >= 60
                 || precipitationKnown(weather.getPty()) && !"0".equals(weather.getPty()))) {
-            return time.getHour() + "시 예보에는 비나 눈 소식이 있어요.";
+            return time.getHour() + "시 " + (precipitationKnown(weather.getPty()) && !"0".equals(weather.getPty())
+                    ? WeatherCondition.precipitation(weather.getPty()) + " 예보가 있어요." : "강수 가능성이 높아요.");
         }
         List<Integer> temperatures = upcoming.stream().limit(6).map(point -> point.source().temperature())
                 .filter(Objects::nonNull).toList();
@@ -179,11 +208,37 @@ public record WeatherMailBriefingDto(
     private static String precipitationSummary(WeatherDto weather, List<TimedHour> upcoming) {
         Integer max = upcoming.stream().map(point -> point.source().precipitationProbability())
                 .filter(Objects::nonNull).max(Integer::compareTo).orElse(null);
-        if (max != null) return "확인된 남은 예보 중 최고 " + max + "%";
+        TimedHour first = upcoming.stream().filter(hour -> rainRisk(hour.source())).findFirst().orElse(null);
+        String firstText = first == null ? "" : first.time() + " " + rainLabel(first.source());
+        if (max != null) return firstText + (first == null ? "" : " · ") + "확인한 시각 강수확률 최대 " + max + "%";
+        if (first != null) return firstText + " · 확률 자료 없음";
         return numeric(weather.getPop()) ? metric(weather.getPop(), "%") + " · 선택 시각 기준" : MISSING;
     }
 
+    private static String packing(WeatherDto weather, List<TimedHour> upcoming) {
+        var items = new LinkedHashSet<String>();
+        items.add(weather.getOuterAdvice());
+        boolean snow = upcoming.stream().anyMatch(h -> h.source().precipitation() != null
+                && h.source().precipitation().contains("눈"));
+        items.add(snow ? "미끄럼 방지 방수화" : weather.getFootwearAdvice());
+        for (String item : weather.getEssentials().split(" · ")) {
+            if (!item.equals("미끄럼 방지 신발") && !item.equals("시간별 예보 확인")) items.add(item);
+        }
+        List<TimedHour> wet = upcoming.stream().filter(hour -> rainRisk(hour.source())).toList();
+        if (wet.stream().anyMatch(hour -> hour.source().windSpeed() != null && hour.source().windSpeed() >= 8)) {
+            items.remove("우산");
+            items.add("방수 겉옷");
+        } else if (!wet.isEmpty() && !items.contains("방수 겉옷")) {
+            items.add("우산");
+        }
+        return String.join(" · ", items);
+    }
+
     private static String airQuality(WeatherDto weather) {
+        if ("UNAVAILABLE".equals(weather.getAirQualityStatus())) return "측정 자료 조회 실패";
+        if ("DELAYED".equals(weather.getAirQualityStatus())) return "이전 관측 · 측정 지연";
+        if ("UNKNOWN_TIME".equals(weather.getAirQualityStatus())) return "측정 시각 미확인";
+        if ("OBSERVATION_ONLY".equals(weather.getAirQualityStatus())) return "최근 관측만 제공 · 해당 날짜 예보 없음";
         String pm10 = grade(weather.getPm10Grade());
         String pm25 = grade(weather.getPm25Grade());
         return "미세 " + pm10 + " · 초미세 " + pm25;
@@ -199,18 +254,9 @@ public record WeatherMailBriefingDto(
                 || present(hour.precipitation()) && !List.of("없음", "강수 없음", MISSING, "알 수 없음").contains(hour.precipitation());
     }
 
-    private static String hourCondition(HourlyWeatherDto.Hour hour) {
-        if (present(hour.precipitation()) && !List.of("없음", "강수 없음", MISSING, "알 수 없음").contains(hour.precipitation())) return hour.precipitation();
-        return present(hour.sky()) && !"알 수 없음".equals(hour.sky()) ? hour.sky() : MISSING;
-    }
-
-    private static String condition(String precipitation, String sky) {
-        if (precipitation != null) {
-            String value = switch (precipitation) { case "1" -> "비"; case "2" -> "비·눈"; case "3" -> "눈"; case "4" -> "소나기"; default -> null; };
-            if (value != null) return value;
-        }
-        if (sky == null) return MISSING;
-        return switch (sky) { case "1" -> "맑음"; case "3" -> "구름 많음"; case "4" -> "흐림"; default -> MISSING; };
+    private static String rainLabel(HourlyWeatherDto.Hour hour) {
+        return present(hour.precipitation()) && !List.of("없음", "강수 없음", MISSING, "알 수 없음").contains(hour.precipitation())
+                ? hour.precipitation() + " 예보" : "강수 가능성";
     }
 
     private static boolean precipitationKnown(String value) { return value != null && List.of("0", "1", "2", "3", "4").contains(value); }
@@ -225,8 +271,18 @@ public record WeatherMailBriefingDto(
     }
 
     private static LocalTime parseTime(String value) {
-        try { return LocalTime.parse(value, value != null && value.length() == 4 ? DateTimeFormatter.ofPattern("HHmm") : DateTimeFormatter.ISO_LOCAL_TIME); }
+        try { return LocalTime.parse(value, value != null && value.length() == 4 ? DateTimeFormatter.ofPattern("HHmm").withResolverStyle(java.time.format.ResolverStyle.STRICT) : DateTimeFormatter.ISO_LOCAL_TIME); }
         catch (Exception ignored) { return null; }
+    }
+
+    private static boolean differentIssues(String issuedAt, String hourlyIssuedAt) {
+        if (!present(issuedAt) && !present(hourlyIssuedAt)) return false;
+        if (!present(issuedAt) || !present(hourlyIssuedAt)) return true;
+        try {
+            return !OffsetDateTime.parse(issuedAt).isEqual(OffsetDateTime.parse(hourlyIssuedAt));
+        } catch (java.time.format.DateTimeParseException invalid) {
+            return true;
+        }
     }
 
     private static String sourceTime(String value) {

@@ -18,7 +18,7 @@ import static org.mockito.Mockito.mock;
 class CachePolicyControllerTest {
 
     @Test
-    void weatherPlannerAllowsStaleResponseDuringRefreshOrShortOutage() {
+    void weatherPlannerDoesNotReuseRelativeDaysAcrossMidnight() {
         WeatherController controller = new WeatherController(
                 mock(WeatherService.class), mock(WeatherPlannerService.class)
         );
@@ -28,25 +28,20 @@ class CachePolicyControllerTest {
                 TemperatureSensitivity.NONE, ActivityType.DAILY
         ).getHeaders().getCacheControl();
 
-        assertThat(cacheControl)
-                .contains("max-age=300")
-                .contains("stale-while-revalidate=600")
-                .contains("stale-if-error=1800");
+        assertThat(cacheControl).contains("no-store");
     }
 
     @Test
-    void routeBriefingAllowsStaleResponseDuringKakaoOutage() {
+    void routeBriefingNeverCachesAUsersPlacesOrTimeAcrossMidnight() {
         RouteBriefingController controller = new RouteBriefingController(
                 mock(RouteBriefingService.class)
         );
 
         String cacheControl = controller.getBriefing(
-                "강남역", "서울시청", WeatherPeriod.MORNING
+                "강남역", "서울시청", WeatherPeriod.MORNING, null, null, null, null, null
         ).getHeaders().getCacheControl();
 
-        assertThat(cacheControl)
-                .contains("max-age=600")
-                .contains("stale-if-error=1800");
+        assertThat(cacheControl).contains("no-store");
     }
 
     @Test

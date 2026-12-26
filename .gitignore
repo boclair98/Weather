@@ -23,6 +23,16 @@ application-secret.yml
 *.db
 *.sqlite
 *.sqlite3
+*.sqlite-*
+*.cer
+*.crt
+*.keystore
+*.der
+*.pkcs12
+node_modules/
+test-results/
+playwright-report/
+.vscode/
 uploads/
 
 src/main/resources/application-secret.yml

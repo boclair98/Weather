@@ -1,5 +1,6 @@
 package com.example.WebSideProject.dto;
 
+import java.time.Clock;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 
@@ -28,6 +29,14 @@ public record CurrentWeatherDto(
             String oneHourPrecipitation,
             String precipitationType
     ) {
+        return of(locationName, observedAt, temperature, humidity, windSpeed, oneHourPrecipitation,
+                precipitationType, Clock.systemUTC());
+    }
+
+    public static CurrentWeatherDto of(
+            String locationName, String observedAt, double temperature, int humidity, double windSpeed,
+            String oneHourPrecipitation, String precipitationType, Clock clock
+    ) {
         int apparentTemperature = calculateApparentTemperature(temperature, humidity, windSpeed);
         boolean precipitation = "비".equals(precipitationType) || "눈".equals(precipitationType)
                 || "비 또는 눈".equals(precipitationType);
@@ -37,7 +46,7 @@ public record CurrentWeatherDto(
         return new CurrentWeatherDto(
                 locationName == null || locationName.isBlank() ? "선택 위치" : locationName,
                 observedAt,
-                OffsetDateTime.now(ZoneId.of("Asia/Seoul")).toString(),
+                OffsetDateTime.now(clock.withZone(ZoneId.of("Asia/Seoul"))).toString(),
                 temperature,
                 apparentTemperature,
                 humidity,
@@ -55,8 +64,8 @@ public record CurrentWeatherDto(
     public CurrentWeatherDto asFallback() {
         return new CurrentWeatherDto(
                 locationName, observedAt, fetchedAt, temperature, apparentTemperature, humidity,
-                windSpeed, oneHourPrecipitation, precipitationType, headline,
-                "원천 연결이 지연되어 마지막 정상 실황입니다. " + advice,
+                windSpeed, oneHourPrecipitation, precipitationType, headline.replace(" 관측 중", " 관측"),
+                "마지막으로 확인된 관측입니다. 외출 전 최신 자료를 다시 확인하세요.",
                 sourceName, sourceUrl, true
         );
     }
@@ -75,7 +84,10 @@ public record CurrentWeatherDto(
             String precipitationType
     ) {
         if ("비".equals(precipitationType) || "눈".equals(precipitationType) || "비 또는 눈".equals(precipitationType)) {
-            return "관측상 강수가 확인됐어요. 우산을 챙기고 미끄러운 길을 주의하세요.";
+            if (windSpeed >= 8.0) {
+                return "바람이 강하고 강수가 관측됐어요. 방수 겉옷을 입고 미끄러운 길에 주의하세요.";
+            }
+            return "관측상 강수가 확인됐어요. 우산을 챙기고 미끄러운 길에 주의하세요.";
         }
         if (!"없음".equals(precipitationType)) {
             return "강수 관측 자료가 없어요. 아래 시간별 예보도 함께 확인하세요.";

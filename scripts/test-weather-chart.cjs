@@ -19,16 +19,16 @@ assert.equal(layout([]).paths.length, 0);
 // A unit change must also rerender hourly-only partial success, not just daily weather.
 const fs = require('node:fs');
 const vm = require('node:vm');
-const html = fs.readFileSync(require('node:path').join(__dirname, '../src/main/resources/templates/index.html'), 'utf8');
-const rerender = html.match(/    function rerenderWeatherData\([^]*?(?=\r?\n    function )/)[0];
+const appSource = fs.readFileSync(require('node:path').join(__dirname, '../src/main/resources/static/weather-app.js'), 'utf8');
+const rerender = appSource.match(/    function rerenderWeatherData\([^]*?(?=\r?\n    function )/)[0];
 const calls = [];
-const context = {selectedLocation: {}, dailyForecast: null, currentObservation: null,
+const context = {routeData: null, updateOverview() {calls.push("overview");}, selectedLocation: {}, dailyForecast: null, currentObservation: null,
     hourlyForecastHours: [hour('09:00', 15)], weatherPlannerData: null, weatherDecisionData: null,
     briefingPreviewDialog: {open: false}, renderWeatherLetter() { calls.push('letter'); },
     renderHourlyForecastItems() { calls.push('hours'); }};
 vm.runInNewContext(rerender + '\nrerenderWeatherData();', context);
-assert.deepEqual(calls, ['letter', 'hours']);
-const kinds = ['weatherIconKind', 'hourlyWeatherIconKind'].map(name => html.match(new RegExp(`    function ${name}\\([^]*?(?=\\r?\\n    function )`))[0]).join('\n');
+assert.deepEqual(calls, ['letter', 'hours', 'overview']);
+const kinds = ['weatherIconKind', 'hourlyWeatherIconKind'].map(name => appSource.match(new RegExp(`    function ${name}\\([^]*?(?=\\r?\\n    function )`))[0]).join('\n');
 const icons = {};
 vm.runInNewContext(kinds, icons);
 assert.equal(icons.hourlyWeatherIconKind({time: '00:00', sky: '맑음'}), 'clear-night');

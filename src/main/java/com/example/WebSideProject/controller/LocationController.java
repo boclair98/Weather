@@ -33,7 +33,7 @@ public class LocationController {
         List<LocationDto.Response> results = locationService.search(query);
         productFunnelMetrics.record("location_searched");
         return ResponseEntity.ok()
-                .cacheControl(LOCATION_CACHE)
+                .cacheControl(results.stream().anyMatch(LocationDto.Response::isLocalFallback) ? CacheControl.noStore() : LOCATION_CACHE)
                 .body(results);
     }
 
@@ -43,7 +43,7 @@ public class LocationController {
             @RequestParam double longitude
     ) {
         return ResponseEntity.ok()
-                .cacheControl(LOCATION_CACHE)
+                .cacheControl(CacheControl.noStore())
                 .body(locationService.resolveCoordinates(latitude, longitude));
     }
 }

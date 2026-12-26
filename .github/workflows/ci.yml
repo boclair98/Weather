@@ -33,6 +33,14 @@ jobs:
           distribution: temurin
           java-version: "17"
           cache: gradle
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Check weather and subscription scripts
+        run: |
+          for test_file in scripts/test-*.cjs; do
+            node "$test_file"
+          done
       - name: Make Gradle wrapper executable
         run: chmod +x gradlew
       - name: Test and package

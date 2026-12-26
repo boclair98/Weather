@@ -28,14 +28,19 @@ class EmailVerificationServiceTest {
         MailService mailService = mock(MailService.class);
         EmailVerificationService service = new EmailVerificationService(repository, mailService);
 
+        EmailVerificationChallenge old = EmailVerificationChallenge.issue(
+                "owner-123", "old@example.com", hash("123456"), LocalDateTime.now().minusSeconds(1));
+        when(repository.findFirstByOwnerIdOrderByCreatedAtDesc("owner-123")).thenReturn(Optional.of(old));
         EmailVerificationService.VerificationResponse response = service
                 .requestVerification("owner-123", " User@Example.com ");
 
         ArgumentCaptor<String> codeCaptor = ArgumentCaptor.forClass(String.class);
         ArgumentCaptor<EmailVerificationChallenge> challengeCaptor = ArgumentCaptor.forClass(EmailVerificationChallenge.class);
-        verify(repository).deleteAllForOwner("owner-123");
+        verify(repository).delete(old);
+        verify(repository).flush();
+        verify(repository, org.mockito.Mockito.never()).deleteAllForOwner(any());
         verify(repository).save(challengeCaptor.capture());
-        verify(mailService).sendEmailVerificationMail(eq("user@example.com"), codeCaptor.capture());
+        verify(mailService).sendEmailVerificationMail(any(), eq("user@example.com"), codeCaptor.capture());
 
         assertThat(codeCaptor.getValue()).matches("\\d{6}");
         assertThat(challengeCaptor.getValue().getTokenHash())
@@ -67,7 +72,7 @@ class EmailVerificationServiceTest {
                 .hasMessageContaining("초 후")
                 .hasMessageContaining("너무 자주");
         verify(repository, org.mockito.Mockito.never()).deleteAllForOwner(any());
-        verify(mailService, org.mockito.Mockito.never()).sendEmailVerificationMail(any(), any());
+        verify(mailService, org.mockito.Mockito.never()).sendEmailVerificationMail(any(), any(), any());
     }
 
     @Test

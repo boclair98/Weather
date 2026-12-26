@@ -144,7 +144,7 @@ async function run() {
         await pending;
         assert.equal(h.active(), 0);
         assert.equal(h.node('compareResults').children.length, 3);
-        assert.match(h.node('compareStatus').textContent, /3곳 중 3곳/);
+        assert.match(h.node('compareStatus').textContent, /2026-10-26 09:00 · 3곳 비교/);
         assert.equal(h.node('compareResults').getAttribute('aria-busy'), null);
         assert.equal(h.node('runWeatherCompare').disabled, false);
     });

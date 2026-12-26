@@ -31,6 +31,22 @@ class WeatherPlannerDtoTest {
     }
 
     @Test
+    void plannerKeepsEveningSnowEvenIfOnlyThe21hRepresentativePointIsDry() {
+        WeatherDto dry = weather("4", "10", "0", "4");
+        WeatherDto snow = dry.toBuilder().time("1800").pty("3").pop("30").build();
+        DailyWeatherDto forecast = daily(dry, dry, dry).withHours(List.of(
+                dry.toBuilder().time("1200").build(), snow, dry.toBuilder().time("2100").build()));
+        WeatherPlannerDto plan = WeatherPlannerDto.from("대전광역시 유성구", List.of(forecast));
+        assertThat(plan.packingChecklist()).contains("미끄럼 방지 신발", "접이식 우산");
+        assertThat(plan.days().get(0).keyAction()).contains("눈");
+        assertThat(plan.days().get(0).rainSummary()).contains("18:00 흐림 · 눈", "30%").doesNotContain("낮아요");
+        assertThat(forecast.withStylePreference(null, null).rainSummary()).isEqualTo(forecast.rainSummary());
+        var later = DailyWeatherDto.fromAtHour(dry, dry, dry, 19).withHours(
+                List.of(snow, dry.toBuilder().time("2100").build()));
+        assertThat(later.rainSummary()).doesNotContain("18:00", "눈").contains("10%");
+    }
+
+    @Test
     void rejectsEmptyForecasts() {
         org.assertj.core.api.Assertions.assertThatThrownBy(
                 () -> WeatherPlannerDto.from("서울", List.of())
@@ -87,6 +103,21 @@ class WeatherPlannerDtoTest {
     }
 
     @Test
+    void anAllClearRequiresFreshDataAndKnownWarningsEvenForMildWeather() {
+        var clear = weather("18").toBuilder().sky("1").pop("0").build();
+        for (var point : List.of(
+                clear.toBuilder().warningReport(WarningReport.unavailable("서울")).build(),
+                clear.toBuilder().fallbackData(true).build(), clear.toBuilder().wsd("9").build())) {
+            var plan = WeatherPlannerDto.from("서울", List.of(daily(point, point, point))).days().get(0);
+            assertThat(point.canRecommend()).isFalse();
+            assertThat(point.getSummaryMessage() + point.getDetailedWeatherMessage() + point.getSmartAlertSummary())
+                    .doesNotContain("산책하기 좋은", "특별한 위험 신호 없음", "외출하기 좋은");
+            assertThat(plan.scoreLabel()).isEqualTo("추천 보류");
+            assertThat(plan.riskLevel()).isIn("HIGH","UNKNOWN");
+        }
+    }
+
+    @Test
     void actualZeroAndNegativeTemperaturesRemainMeasurements() {
         WeatherDto zero = weather("0");
         WeatherDto negative = weather("-1");
@@ -113,8 +144,8 @@ class WeatherPlannerDtoTest {
                 .days().get(0);
 
         assertThat(plan.averageScore()).isZero();
-        assertThat(plan.bestPeriodScore()).isZero();
-        assertThat(plan.bestPeriod()).isEqualTo("MORNING");
+        assertThat(plan.bestPeriodScore()).isEqualTo(-1);
+        assertThat(plan.bestPeriod()).isEqualTo("UNAVAILABLE");
         assertThat(plan.riskLevel()).isEqualTo("HIGH");
     }
 
@@ -151,7 +182,7 @@ class WeatherPlannerDtoTest {
         assertThat(plan.bestPeriod()).isEqualTo(daily.bestPeriod());
         assertThat(plan.bestPeriodScore()).isEqualTo(daily.bestOutingScore());
         assertThat(plan.temperatureRange()).isEqualTo("18°C ~ 23°C");
-        assertThat(planner.headline()).isEqualTo("내일 " + daily.bestPeriodLabel() + "이 3일 중 가장 움직이기 좋아요.");
+        assertThat(planner.headline()).isEqualTo("내일 " + daily.bestPeriodLabel() + " · 대표 예보 중 외출 부담이 가장 적어요.");
     }
 
     private DailyWeatherDto daily(WeatherDto morning, WeatherDto afternoon, WeatherDto evening) {

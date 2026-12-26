@@ -76,6 +76,18 @@ class AirQualityServiceTest {
         assertThat(weather.getAirQualityObservedAt()).isEqualTo("-");
     }
 
+    @Test
+    void matchesTheAddressEvenWhenAPlaceNameContainsAnotherDistrict() {
+        var unrelated = stationItem().put("stationName","중구").put("pm10Grade1h","1");
+        var district = stationItem().put("stationName","강남구").put("pm10Grade1h","3");
+        for (var route : List.of(new RoutingRestTemplate(unrelated, district), new RoutingRestTemplate(district, unrelated))) {
+            var measured = service(route).getDailyWeather(61,125,"중구사진관 · 서울 강남구 역삼동",0).morning();
+            assertThat(measured.getAirQualityStation()).isEqualTo("강남구");
+            assertThat(measured.getAirQualityStationBasis()).isEqualTo("LOCATION_MATCH");
+            assertThat(measured.getPm10Grade()).isEqualTo("3");
+        }
+    }
+
     private WeatherService service(RoutingRestTemplate restTemplate) {
         WeatherSafetyService safetyService = mock(WeatherSafetyService.class);
         when(safetyService.getSafetyInsight(anyString(), anyInt())).thenReturn(SafetyInsightDto.empty());
@@ -84,7 +96,8 @@ class AirQualityServiceTest {
                 safetyService,
                 new ExternalApiGuard(
                         new SimpleMeterRegistry(), Runnable::run, java.time.Duration.ofSeconds(1)
-                )
+                ),
+                TestProviderReads.direct()
         );
         ReflectionTestUtils.setField(service, "apiKey", "weather-key");
         ReflectionTestUtils.setField(service, "baseUrl", "https://weather.example.test");
@@ -102,11 +115,11 @@ class AirQualityServiceTest {
 
     private static final class RoutingRestTemplate extends RestTemplate {
         private URI airQualityUri;
-        private final JSONObject airItem;
+        private final List<JSONObject> airItems;
 
         private RoutingRestTemplate() { this(stationItem()); }
 
-        private RoutingRestTemplate(JSONObject airItem) { this.airItem = airItem; }
+        private RoutingRestTemplate(JSONObject... airItems) { this.airItems = List.of(airItems); }
 
         @Override
         @SuppressWarnings("unchecked")
@@ -115,7 +128,7 @@ class AirQualityServiceTest {
                 airQualityUri = url;
                 return (T) airQualityResponse();
             }
-            return (T) weatherResponse();
+            return (T) KmaForecastFixture.forRequest(url, weatherResponse());
         }
 
         private URI airQualityUri() {
@@ -140,7 +153,7 @@ class AirQualityServiceTest {
         }
 
         private String airQualityResponse() {
-            JSONArray items = new JSONArray().put(airItem);
+            JSONArray items = new JSONArray(airItems);
             return new JSONObject().put("response", new JSONObject()
                     .put("header", new JSONObject().put("resultCode", "00"))
                     .put("body", new JSONObject().put("items", items))).toString();
