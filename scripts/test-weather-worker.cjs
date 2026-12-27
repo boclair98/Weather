@@ -6,7 +6,7 @@ const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../src/main/resources/static/service-worker-v18.js'), 'utf8');
 const currentCache = source.match(/const CACHE_NAME = "([^"]+)"/)[1];
 const origin = 'https://weather.example.test';
-const asset = '/weather.css?v=20261227-3';
+const asset = '/weather.css?v=20261227-4';
 const tick = () => new Promise(setImmediate);
 function deferred() {
     let resolve, reject;

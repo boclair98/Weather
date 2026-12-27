@@ -2240,6 +2240,43 @@ body[data-theme="dark"] #mainContent .share-weather {
     background: var(--blue-soft);
 }
 
+#mainContent .decision-basis {
+    margin-top: 12px;
+    color: var(--text-secondary);
+    font-size: 14px;
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+}
+
+#mainContent .decision-basis summary {
+    min-height: 44px;
+    padding-block: 11px;
+    color: var(--text);
+    font-weight: 700;
+    cursor: pointer;
+}
+
+#mainContent .decision-basis :is(p, ul) {
+    margin: 0;
+    padding: 0;
+}
+
+#mainContent .decision-basis[open] summary {
+    margin-bottom: 8px;
+}
+
+#mainContent .decision-basis li {
+    display: grid;
+    gap: 4px;
+    border-top: 1px solid var(--line);
+    margin-top: 12px;
+    padding-top: 12px;
+}
+
+#mainContent .decision-basis strong {
+    color: var(--text);
+}
+
 #mainContent .planner-day-top,
 #mainContent .decision-actions,
 #mainContent .planner-actions,

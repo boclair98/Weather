@@ -81,6 +81,23 @@ async function exercise(browser, width) {
         await click('.secondary-insights summary');
         assert.match(await text('#goOutWindowTime'), /추천 보류/);
         await click('.secondary-insights summary');
+        await click('.advanced-tools summary');
+        await page.fill('#decisionDate',kst(1));
+        await page.fill('#decisionTime','18:00');
+        await click('#loadDecisionWindow');
+        await page.waitForSelector('#decisionResult');
+        assert.equal(await page.isDisabled('#addDecisionCalendar'),true);
+        assert.match(await text('#decisionCandidates'),/한파주의보 · 발효/);
+        assert.doesNotMatch(await text('#decisionCandidates'),/한파주의보.*한파주의보.*발효|여러 기상 위험/);
+        await page.locator('#decisionBasis summary').focus();
+        await press('Enter');
+        await page.waitForSelector('#decisionBasis[open]');
+        assert.match(await text('#decisionScoreRows'),/기상특보.*55점 감점/);
+        assert.match(await text('#decisionScoreRows'),/추정 체감.*°C/);
+        await assertWidth(page,'cold hold includes forecast and alert');
+        await page.locator('#decisionCandidates').evaluate(el=>el.scrollIntoView({block:'start',behavior:'instant'}));
+        await capture(page,'decision-warning-'+width);
+        await click('.advanced-tools summary');
         await click('#favoriteLocation');
         assert.equal(await page.getAttribute('#favoriteLocation','aria-pressed'),'true');
         await requestSearch();
@@ -172,14 +189,35 @@ async function exercise(browser, width) {
         await click('#loadDecisionWindow');
         await page.waitForSelector('#decisionResult');
         assert.match(await text('#decisionRationale'),/02:00/);
+        const basisToggle = page.locator('#decisionBasis summary');
+        await basisToggle.focus();
+        await press('Enter');
+        await page.waitForSelector('#decisionBasis[open]');
+        assert.match(await text('#decisionScoreRows'),/02:00 출발/);
         await page.fill('#decisionTime','18:00');
         assert.equal(await page.isVisible('#decisionResult'),false);
+        assert.equal(await page.locator('#decisionBasis[open]').count(),0);
+        assert.equal(await page.locator('#decisionScoreRows li').count(),0);
         assert.equal(await page.isDisabled('#addDecisionCalendar'),true);
         await click('#loadDecisionWindow');
         await page.waitForSelector('#decisionResult');
         const reason = await text('#decisionRationale');
         assert.ok(['18:00','°C','%'].every(t=>reason.includes(t)) && !reason.includes('02:00'));
+        assert.match(reason,/체감/);
         assert.equal(await page.isEnabled('#addDecisionCalendar'),true);
+        await basisToggle.focus();
+        await press('Space');
+        await page.waitForSelector('#decisionBasis[open]');
+        assert.match(await text('#decisionScoreRule'),/100점.*20점/);
+        const scoreRows = await text('#decisionScoreRows');
+        assert.match(scoreRows,/18:00 출발/);
+        assert.doesNotMatch(scoreRows,/02:00 출발|undefined|null|NaN/);
+        assert.equal(await page.locator('#decisionScoreRows li').count(),
+            await page.locator('#decisionCandidates article').count());
+        await page.locator('#decisionBasis').evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));
+        await assertWidth(page,'hourly score evidence');
+        await capture(page,'decision-basis-'+width);
+        await press('Enter');
         await validateCalendar('#addDecisionCalendar',kst(1));
         assert.match(await text('#scheduleDateNote'),new RegExp(kst(1)));
         await assertWidth(page,'time decision');
@@ -215,9 +253,41 @@ async function exercise(browser, width) {
             const value = await page.textContent(selector);
             assert.doesNotMatch(value,/°C|℃|null%|undefined|NaN/,selector);
         }
+        assert.match(await text('#decisionRationale'),/체감.*°F/);
         await assertWidth(page,'route');
         await page.locator('#routeResult').scrollIntoViewIfNeeded();
         await capture(page,'route-'+width);
+
+        log('Verify rain deductions, scoring time, Fahrenheit and keyboard in both themes');
+        await page.fill('#decisionTime','15:00');
+        await click('#loadDecisionWindow');
+        await page.waitForSelector('#decisionResult');
+        await basisToggle.focus();
+        await press('Enter');
+        await page.waitForSelector('#decisionBasis[open]');
+        assert.match(await text('#decisionScoreRows'),/15:00 출발/);
+        assert.match(await text('#decisionScoreRows'),/높은 강수확률.*80%/);
+        assert.doesNotMatch(await text('#decisionResult'),/°C|여러 기상 위험|쾌적/);
+        assert.match(await text('#decisionCandidates'),/체감 .*°F/);
+        await page.evaluate(require('axe-core').source);
+        for (const theme of ['light','dark']) {
+            if (theme==='dark') {
+                await openSettings();
+                await click('#themeToggle');
+                await page.waitForSelector('body[data-theme="dark"]');
+            }
+            await page.locator('#decisionBasis').evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));
+            await assertWidth(page,'score details '+theme);
+            await capture(page,'basis-'+width+'-'+theme);
+            const violations = await page.evaluate(async () => {
+                const results = await window.axe.run(document.querySelector('#decisionResult'), {
+                    runOnly:{type:'tag',values:['wcag2a','wcag2aa','wcag21a','wcag21aa','wcag22aa']},
+                    resultTypes:['violations']
+                });
+                return results.violations.map(v=>[v.id,v.nodes.map(n=>n.target)]);
+            });
+            assert.deepEqual(violations,[]);
+        }
         assert.deepEqual(errors,[]);
         console.log('PASS', width);
     } catch (e) {

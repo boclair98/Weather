@@ -36,6 +36,8 @@
 - 한 시각의 `outingScore`는 그 시각의 위험 요소를 반영합니다. `holdReason`에 사유가 있으면 비교값이 있더라도 외출을 권하지 않습니다. 특보 적용 구간, 특보 미확인, 과거 자료 사용, 강한 추위·더위·바람, 강수, 관측 가능한 나쁜 대기질과 여러 위험을 함께 봅니다. 수치와 경계는 제품 내 비교용입니다.
 - 일별 요약은 남은 대표 시각 중 권할 수 있는 시각만 고릅니다. 자료는 있지만 모두 보류하면 `bestPeriodLabel`은 `추천 보류`, `bestPeriod`는 `UNAVAILABLE`, `bestOutingScore`는 -1입니다. 플래너의 `averageScore`는 계산 가능한 아침·점심·저녁 대표 예보 점수의 평균, `bestPeriodScore`는 권할 수 있는 대표 시각 한 곳의 값입니다.
 - `GET /api/weather/decision-window`는 희망일·시각과 전후 허용 분, 활동 시간 전체를 비교합니다. 중간 정시가 누락된 후보를 제외하고 걸치는 시간별 점수 중 최저값을 씁니다. 후보 기온은 시작 시각에 대응한 예보, 강수확률과 풍속은 구간 최댓값입니다. 적합한 후보가 없으면 `recommendedStart`와 `recommendedEnd`는 null, `recommendedScore`는 -1입니다. 희망 시각이나 조건을 고치면 이전 캘린더 결과는 무효입니다.
+- 각 후보의 `apparentTemperature`는 출발 시각에 해당하는 예보의 체감온도(성향 반영, °C)입니다. `scoreBasis.forecastAt`은 구간 최저점이 나온 정시의 한국 시각과 날짜(+09:00)입니다. 동점이면 앞선 정시를 씁니다. `scoreBasis.base`에서 `factors[].scoreImpact`의 합계를 빼되 `floor`보다 작게 내리지 않습니다. 감점 대상이 없는 경우 `factors`는 빈 목록입니다. 특보 등으로 보류한 구간은 점수를 근거로 추천하지 않습니다. 보류 사유는 구간에서 먼저 확인한 위험으로, 최저점 시각과 다를 수 있습니다.
+- 후보별 `warnings`는 구간에 걸치는 공식 특보를 따로 보존합니다. 끝나는 시각에 발효한 특보는 그 구간에서 제외합니다. `scoreBasis.airObservation`은 공기질 감점이 있을 때만 측정소 이름과 관측 시각을 담습니다. `forecastAt`을 공기질의 측정 시각으로 사용하지 않습니다.
 
 ## `GET /api/weather/current`
 

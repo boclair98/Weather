@@ -17,6 +17,8 @@ import java.util.List;
 @Jacksonized
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class WeatherDto {
+    public static final int OUTING_BASE = 100;
+    public static final int OUTING_FLOOR = 20;
     private static final String INCOMPLETE_WEATHER_NOTICE = "일부 예보가 없어 날씨를 판단하기 어려워요. 외출 전 최신 예보를 확인해 주세요.";
     private static final String MISSING_TEMPERATURE_NOTICE = "기온 자료가 없어 옷차림 안내를 준비하지 못했어요. 최신 기온을 확인해 주세요.";
     private String date;
@@ -213,7 +215,10 @@ public class WeatherDto {
         if (warningUnknown()) {
             return "기상특보 미확인";
         }
-        return getOutingScore() < 70 ? "여러 기상 위험" : "";
+        List<WeatherRiskFactorDto> factors = getRiskFactors();
+        if (scoreFrom(factors) >= 70) return "";
+        return factors.stream().map(WeatherRiskFactorDto::label).distinct().limit(2)
+                .collect(java.util.stream.Collectors.joining(" · "));
     }
 
     boolean warningUnknown() {
@@ -250,11 +255,12 @@ public class WeatherDto {
     }
 
     public int getOutingScore() {
-        if (!hasCoreWeatherData()) return -1;
-        int penalty = getRiskFactors().stream()
-                .mapToInt(WeatherRiskFactorDto::scoreImpact)
-                .sum();
-        return Math.max(20, Math.min(100, 100 - penalty));
+        return hasCoreWeatherData() ? scoreFrom(getRiskFactors()) : -1;
+    }
+
+    private static int scoreFrom(List<WeatherRiskFactorDto> factors) {
+        int penalty = factors.stream().mapToInt(WeatherRiskFactorDto::scoreImpact).sum();
+        return Math.max(OUTING_FLOOR, Math.min(OUTING_BASE, OUTING_BASE - penalty));
     }
 
     /**

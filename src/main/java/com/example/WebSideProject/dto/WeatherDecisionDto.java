@@ -33,7 +33,22 @@ public record WeatherDecisionDto(
             double windSpeed,
             boolean recommended,
             String condition,
-            String holdReason
+            String holdReason,
+            Integer apparentTemperature,
+            ScoreBasis scoreBasis,
+            List<WarningReport.Alert> warnings
     ) {
     }
+
+    /** Factors of the lowest-scoring forecast hour, which may be on the following day. */
+    public record ScoreBasis(
+            String forecastAt,
+            int base,
+            int floor,
+            List<WeatherRiskFactorDto> factors,
+            AirObservation airObservation
+    ) {
+    }
+
+    public record AirObservation(String stationLabel, String observedAt) {}
 }

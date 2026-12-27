@@ -164,6 +164,9 @@
     const decisionRationale = document.getElementById("decisionRationale");
     const decisionImprovement = document.getElementById("decisionImprovement");
     const decisionCandidates = document.getElementById("decisionCandidates");
+    const decisionBasis = document.getElementById("decisionBasis");
+    const decisionScoreRule = document.getElementById("decisionScoreRule");
+    const decisionScoreRows = document.getElementById("decisionScoreRows");
     const decisionPacking = document.getElementById("decisionPacking");
     const decisionError = document.getElementById("decisionError");
     const addDecisionCalendar = document.getElementById("addDecisionCalendar");
@@ -758,6 +761,9 @@
         requestControllers.get("decision")?.abort();
         decisionWindow.setAttribute("aria-busy", "false");
         decisionResult.hidden = true;
+        decisionBasis.open = false;
+        decisionBasis.hidden = true;
+        decisionScoreRows.replaceChildren();
         decisionError.hidden = true;
         weatherDecisionData = null;
         addDecisionCalendar.disabled = true;
@@ -3123,6 +3129,50 @@
         }
     }
 
+    function renderDecisionBasis(decision) {
+        const entries = (decision.candidates || []).filter(item => {
+            const basis = item.scoreBasis;
+            return basis && Array.isArray(basis.factors) && Number.isFinite(Date.parse(basis.forecastAt))
+                && Number.isFinite(basis.base) && Number.isFinite(basis.floor) && item.score >= 0;
+        });
+        decisionBasis.hidden = !entries.length;
+        if (!entries.length) return;
+        const {base, floor} = entries[0].scoreBasis;
+        decisionScoreRule.textContent = `${base}점에서 위험 요인별로 감점해요. 최저 점수는 ${floor}점이에요. `
+            + "구간에서 가장 낮은 점수를 써요. 특보가 적용되면 점수와 관계없이 추천을 보류해요.";
+        const rows = entries.map(item => {
+            const basis = item.scoreBasis;
+            const at = koreaDateTimeParts(new Date(basis.forecastAt));
+            const time = (decision.targetDate === at.date ? "" : at.date + " ") + minutesToTime(at.minutes);
+            const row = document.createElement("li");
+            const heading = document.createElement("strong");
+            heading.textContent = `${item.start} 출발 · ${formatScore(item.score)}`;
+            row.appendChild(heading);
+            if (time !== item.start || decision.durationMinutes > 60) {
+                const reference = document.createElement("span");
+                reference.textContent = time + " 예보 기준";
+                row.appendChild(reference);
+            }
+            if (!basis.factors.length) row.append("감점 항목 없음");
+            for (const factor of basis.factors) {
+                const reason = document.createElement("span");
+                reason.textContent = factor.label + " · " + factor.scoreImpact + "점 감점";
+                if (factor.evidence && factor.evidence !== factor.label && !["RAIN", "SNOW"].includes(factor.code)) {
+                    reason.textContent += " (" + formatTemperatureText(factor.evidence) + ")";
+                }
+                row.appendChild(reason);
+                if (factor.code === "AIR_QUALITY" && basis.airObservation) {
+                    const source = document.createElement("span");
+                    const {stationLabel, observedAt} = basis.airObservation;
+                    source.textContent = stationLabel + " · 관측 " + formatIssuedAt(observedAt);
+                    row.appendChild(source);
+                }
+            }
+            return row;
+        });
+        decisionScoreRows.replaceChildren(...rows);
+    }
+
     function renderWeatherDecision(decision) {
         const valid = Boolean(decision.recommendedStart && decision.recommendedEnd && decision.recommendedScore >= 0);
         addDecisionCalendar.disabled = !valid;
@@ -3133,6 +3183,7 @@
             ? `희망 시각보다 ${decision.improvementPoints}점 높음`
             : `추천 ${decision.recommendedScore}점`;
         decisionPacking.textContent = (decision.packingChecklist || []).join(" · ");
+        renderDecisionBasis(decision);
         decisionCandidates.innerHTML = "";
         (decision.candidates || []).forEach((candidate) => {
             const card = document.createElement("article");
@@ -3140,14 +3191,28 @@
             const time = document.createElement("strong");
             time.textContent = `${candidate.start}–${candidate.end <= candidate.start ? "다음 날 " : ""}${candidate.end}${candidate.recommended ? " · 추천" : ""}`;
             const score = document.createElement("span");
-            score.textContent = candidate.holdReason || (formatScore(candidate.score) + " · " + candidate.scoreLabel);
+            const warnings = candidate.warnings || [];
+            const firstIsAlert = warnings.some(alert => candidate.holdReason?.startsWith(alert.title));
+            const reason = firstIsAlert ? "기상특보" : candidate.holdReason;
+            score.textContent = reason ? "추천 보류 · " + reason : "외출 " + formatScore(candidate.score);
             const weather = document.createElement("span");
             const pop = WeatherLetter.probability(candidate.precipitationProbability);
             const wind = WeatherLetter.number(candidate.windSpeed);
-            weather.textContent = [candidate.condition || "날씨 자료 없음", formatTemperature(candidate.temperature),
+            const departure = [formatTemperature(candidate.temperature)];
+            if (Number.isFinite(candidate.apparentTemperature)) {
+                departure.push("체감 " + formatTemperature(candidate.apparentTemperature));
+            }
+            weather.textContent = [candidate.condition || "날씨 자료 없음", ...departure,
                 pop === null ? "강수확률 미확인" : "강수 최대 " + pop + "%",
-                wind === null ? "바람 미확인" : "바람 " + wind + "m/s"].join(" · ");
-            card.append(time, score, weather);
+                wind === null ? "바람 미확인" : "바람 최대 " + wind + "m/s"].join(" · ");
+            card.append(time, score);
+            for (const alert of warnings) {
+                const notice = document.createElement("span");
+                notice.textContent = alert.title + (alert.confirmed ? "" : " (세부 구역 확인 필요)")
+                    + " · 발효 " + formatIssuedAt(alert.effectiveAt);
+                card.appendChild(notice);
+            }
+            card.appendChild(weather);
             decisionCandidates.appendChild(card);
         });
         decisionResult.hidden = false;

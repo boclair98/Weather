@@ -534,12 +534,13 @@ public class WeatherService {
                         candidate.start().toLocalTime().format(DateTimeFormatter.ofPattern("HH:mm")),
                         candidate.end().toLocalTime().format(DateTimeFormatter.ofPattern("HH:mm")),
                         candidate.score(),
-                        candidate.holdReason().isEmpty() ? scoreLabel(candidate.score()) : "추천 보류",
+                        candidate.holdReason().isEmpty() ? candidate.worst().getOutingScoreLabel() : "추천 보류",
                         candidate.maxPop(),
                         WeatherCondition.precipitation(candidate.pty()),
                         candidate.temperature(),
                         Math.round(candidate.maxWind() * 10.0) / 10.0,
-                        candidate == recommended, candidate.condition(), candidate.holdReason()
+                        candidate == recommended, candidate.condition(), candidate.holdReason(),
+                        candidate.apparentTemperature(), candidate.scoreBasis(), candidate.warnings()
                 ))
                 .toList();
 
@@ -1146,6 +1147,7 @@ public class WeatherService {
             LocalDateTime end = start.plusMinutes(durationMinutes);
             // Evaluate every intersecting hourly interval. A dangerous hour cannot disappear in an average.
             List<WeatherDto> window = new ArrayList<>();
+            Set<WarningReport.Alert> warnings = new LinkedHashSet<>();
             for (LocalDateTime tick = start.withMinute(0); tick.isBefore(end); tick = tick.plusHours(1)) {
                 HourlyForecast point = byTime.get(tick);
                 if (point == null || point.sourceFieldCount() != 6) {
@@ -1154,8 +1156,15 @@ public class WeatherService {
                 }
                 WeatherDto raw = pointWeather(point, payload, DailyRange.empty(), "일정").toBuilder()
                         .temperatureSensitivity(sensitivity).activityType(activity).build();
-                window.add(context(raw, safetyByDate.get(tick.toLocalDate()), air, tick.isBefore(start) ? start : tick,
-                        tick.plusHours(1).isAfter(end) ? end : tick.plusHours(1)));
+                LocalDateTime from = tick.isBefore(start) ? start : tick;
+                LocalDateTime until = tick.plusHours(1).isAfter(end) ? end : tick.plusHours(1);
+                var hour = context(raw, safetyByDate.get(tick.toLocalDate()), air, from, until);
+                window.add(hour);
+                // A later alert can apply even if a different hour determines the score.
+                if (hour.getWarningReport() != null) {
+                    hour.getWarningReport().alerts().stream()
+                            .filter(alert -> alert.overlaps(from, until)).forEach(warnings::add);
+                }
             }
             if (window.isEmpty()) continue;
             WeatherDto worst = window.stream().min(Comparator.comparingInt(WeatherDto::getOutingScore)).orElseThrow();
@@ -1168,24 +1177,21 @@ public class WeatherService {
             String condition = window.stream().map(WeatherDto::getCondition).distinct()
                     .collect(java.util.stream.Collectors.joining(" → "));
             candidates.add(new DecisionCandidate(start, end, shift, worst.getOutingScore(), maxPop, pty,
-                    Integer.parseInt(window.get(0).getTmp()), maxWind, condition, hold, packing));
+                    window.get(0), worst, maxWind, condition, hold, packing, List.copyOf(warnings)));
         }
         return candidates;
     }
 
-    private String scoreLabel(int score) {
-        if (score >= 85) return "쾌적";
-        if (score >= 70) return "무난";
-        if (score >= 50) return "준비 필요";
-        return "시간 조정 권장";
-    }
-
     private String buildDecisionRationale(DecisionCandidate baseline, DecisionCandidate recommended) {
+        String feel = recommended.departure().getTemperatureSensitivity() == TemperatureSensitivity.NONE
+                ? "추정 체감" : "개인 체감";
         String selected = recommended.start().toLocalTime() + " 기온 " + recommended.temperature()
-                + "°C · 구간 최대 강수확률 " + recommended.maxPop() + "%";
+                + "°C · " + feel + " " + recommended.apparentTemperature() + "°C"
+                + " · 구간 최대 강수확률 " + recommended.maxPop() + "%";
         if (baseline == null) return "희망 시각은 예보 부족 또는 지난 시간 · " + selected;
         if (baseline == recommended) return "희망 시각과 같아요. " + selected;
         return "출발 기온 " + baseline.temperature() + "°C → " + recommended.temperature()
+                + "°C · " + feel + " " + baseline.apparentTemperature() + "°C → " + recommended.apparentTemperature()
                 + "°C · 구간 최대 강수확률 " + baseline.maxPop() + "% → " + recommended.maxPop() + "%"
                 + (!"0".equals(baseline.pty()) && "0".equals(recommended.pty()) ? " · 비·눈 시간대 회피" : "");
     }
@@ -1274,11 +1280,31 @@ public class WeatherService {
             int score,
             int maxPop,
             String pty,
-            int temperature,
+            WeatherDto departure,
+            WeatherDto worst,
             double maxWind,
             String condition,
             String holdReason,
-            List<String> packing
+            List<String> packing,
+            List<WarningReport.Alert> warnings
     ) {
+        int temperature() {
+            return Integer.parseInt(departure.getTmp());
+        }
+
+        Integer apparentTemperature() {
+            return departure.getPersonalizedFeelsLikeTemperature();
+        }
+
+        WeatherDecisionDto.ScoreBasis scoreBasis() {
+            var forecastAt = LocalDateTime.parse(worst.getDate() + worst.getTime(), KMA_TIMESTAMP)
+                    .atZone(KOREA_ZONE).toOffsetDateTime();
+            var factors = worst.getRiskFactors();
+            var observation = factors.stream().anyMatch(factor -> "AIR_QUALITY".equals(factor.code()))
+                    ? new WeatherDecisionDto.AirObservation(worst.getAirQualityStationLabel(), worst.getAirQualityObservedAt())
+                    : null;
+            return new WeatherDecisionDto.ScoreBasis(forecastAt.toString(),
+                    WeatherDto.OUTING_BASE, WeatherDto.OUTING_FLOOR, factors, observation);
+        }
     }
 }

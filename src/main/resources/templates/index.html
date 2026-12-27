@@ -26,15 +26,15 @@
     <link rel="manifest" href="/manifest.webmanifest">
     <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
     <link rel="stylesheet" id="weatherWebfont" media="print" crossorigin href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
-    <link rel="stylesheet" href="/weather.css?v=20261227-3">
-    <link rel="stylesheet" href="/weather-letter.css?v=20261227-3">
-    <link rel="stylesheet" href="/weather-observatory.css?v=20261227-3">
-    <script defer src="/weather-letter.js?v=20261227-3"></script>
-    <script defer src="/weather-overview.js?v=20261227-3"></script>
-    <script defer src="/weather-chart.js?v=20261227-3"></script>
-    <script defer src="/weather-workspace.js?v=20261227-3"></script>
-    <script defer src="/weather-compare.js?v=20261227-3"></script>
-    <script defer src="/weather-app.js?v=20261227-3"
+    <link rel="stylesheet" href="/weather.css?v=20261227-4">
+    <link rel="stylesheet" href="/weather-letter.css?v=20261227-4">
+    <link rel="stylesheet" href="/weather-observatory.css?v=20261227-4">
+    <script defer src="/weather-letter.js?v=20261227-4"></script>
+    <script defer src="/weather-overview.js?v=20261227-4"></script>
+    <script defer src="/weather-chart.js?v=20261227-4"></script>
+    <script defer src="/weather-workspace.js?v=20261227-4"></script>
+    <script defer src="/weather-compare.js?v=20261227-4"></script>
+    <script defer src="/weather-app.js?v=20261227-4"
             th:attr="nonce=${cspNonce},data-signed-in=${signedIn}"></script>
 </head>
 <body>
@@ -643,6 +643,11 @@
                         <span class="decision-improvement" id="decisionImprovement">비교 중</span>
                     </div>
                     <div class="decision-candidates" id="decisionCandidates"></div>
+                    <details class="decision-basis" id="decisionBasis" hidden>
+                        <summary>점수 계산 근거</summary>
+                        <p id="decisionScoreRule"></p>
+                        <ul id="decisionScoreRows"></ul>
+                    </details>
                     <div class="decision-actions">
                         <span><strong>챙길 것</strong> · <span id="decisionPacking">기본 외출 준비</span></span>
                         <button class="secondary" type="button" id="addDecisionCalendar">추천 시간 캘린더 저장</button>
