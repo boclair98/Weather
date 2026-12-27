@@ -44,6 +44,19 @@ class WeatherMailBriefingDtoTest {
     }
 
     @Test
+    void missingPollutantsStillCarryStationAndTimeInTheLetter() {
+        var weather = WeatherDto.builder().date("20261023").time("2100").tmp("5")
+                .airQualityStationBasis("DISTRICT_MATCH").airQualityStation("노은동").airQualityStationArea("대전 유성구")
+                .airQualityObservedAt("2026-10-23T18:00:00+09:00").airQualityStatus("PARTIAL").build();
+        var briefing = WeatherMailBriefingDto.from(weather, hourly("2026-10-23", List.of()), CLOCK);
+        assertThat(briefing.details()).anyMatch(detail -> detail.text().contains("대전 유성구 노은동 측정소")
+                && detail.text().contains("18:00") && detail.text().contains("같은 시군구"));
+        assertThat(briefing.airQualitySummary()).doesNotContain("좋음");
+        assertThat(weather.toBuilder().airQualityStation("강남구").airQualityStationArea("서울 강남구")
+                .build().getAirQualityStationLabel()).isEqualTo("서울 강남구 측정소");
+    }
+
+    @Test
     void keepsTheBulletinIssueDistinctFromTheIndividualActivationInTheEmail() {
         String previous = "2026-10-22T11:00+09:00";
         String start = "2026-10-22T21:00+09:00";

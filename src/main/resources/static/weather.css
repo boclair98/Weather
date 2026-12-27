@@ -1066,7 +1066,7 @@ body[data-weather-theme="rain"] #mainContent .weather-rain-lines {
     transition: transform var(--ease), background var(--ease);
 }
 
-#mainContent details[open] > summary::after {
+#mainContent :is(.subscribe-drawer, .manager-drawer, .advanced-tools, .secondary-insights)[open] > summary::after {
     content: "−";
     transform: rotate(180deg);
 }
@@ -3881,41 +3881,24 @@ body[data-weather-theme] #mainContent .weather-now-card {
 }
 
 #mainContent .air-quality-summary {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 8px 10px;
+    display: grid;
+    gap: 6px;
     min-width: 0;
-    padding: 13px 15px;
-    border: 1px solid var(--line);
-    border-radius: 13px;
-    background: var(--surface-subtle);
-}
-
-#mainContent .air-quality-summary > span:not(.air-quality-dot) {
-    color: var(--text-secondary);
-    font-size: 14px;
-}
-
-#mainContent .air-quality-summary strong {
-    min-width: 0;
-    color: var(--text);
-    font-size: 14px;
-    font-weight: 630;
+    margin-top: 16px;
+    line-height: 1.55;
     overflow-wrap: anywhere;
 }
 
-#mainContent .air-quality-summary small {
-    margin-left: auto;
-    color: var(--text-tertiary);
-    font-size: 12px;
+#mainContent .air-quality-summary strong {
+    color: var(--text);
+    font-size: 15px;
+    font-weight: 600;
 }
 
-#mainContent .air-quality-dot {
-    width: 9px;
-    height: 9px;
-    border-radius: 50%;
-    background: var(--green);
+#mainContent .air-quality-summary > span {
+    color: var(--text);
+    font-size: 14px;
+    font-weight: 600;
 }
 
 #mainContent .secondary-insights {
@@ -4239,15 +4222,6 @@ body[data-theme="dark"] #mainContent .weather-now-card[data-state="error"] {
     #mainContent .hourly-item {
         min-height: 150px;
         padding: 11px 8px;
-    }
-
-    #mainContent .air-quality-summary {
-        padding: 12px;
-    }
-
-    #mainContent .air-quality-summary small {
-        width: 100%;
-        margin-left: 19px;
     }
 
     #mainContent .subscribe-drawer > summary,

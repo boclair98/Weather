@@ -54,6 +54,11 @@ function location(query, kind) {
     }
     if (/없는지역|결과없음|xyz/.test(query)) return {documents:[]};
     const northern = /서울|강남|홍대|마포/.test(query);
+    if (query === "서울 송파구") {
+        return {documents:kind === "address.json" ? [
+            {address_name:"서울특별시 송파구",address_type:"REGION",x:"127.105",y:"37.515"}
+        ] : []};
+    }
     if (mode === "decimal" && /과천/.test(query)) {
         return {documents:kind === "address.json" ? [
             {address_name:"경기도 과천시",address_type:"REGION",x:"126.987",y:"37.429"}
@@ -108,7 +113,9 @@ const server = http.createServer((req,res)=>{
             return send(api([{tmFc:day(-1)+"1600",t1:"한파주의보 발표",t2:"(1) 한파주의보 : 대전광역시",
             t3:day(-1)+"1800",t5:day(-1)+"1800",t6:"o 한파주의보 : 대전광역시"}]));
         case "getCtprvnRltmMesureDnsty": return send({response:{header:{resultCode:"00"},body:{items:[
-            {stationName:params.sidoName==="서울"?"강남구":"유성구",dataTime:kst().slice(0,13).replace("T"," ")+":00",pm10Value:"24",pm10Grade1h:"1",pm25Value:"11",pm25Grade1h:"1"}
+            ...(params.sidoName === "대전" ? [{stationName:"읍내동", dataTime:day(-1).replace(/^(....)(..)(..)$/, "$1-$2-$3") + " 01:00",
+                pm10Value:"10",pm10Grade1h:"1",pm25Value:"8",pm25Grade1h:"1"}] : []),
+            {stationName:params.sidoName==="서울"?"강남구":"노은동",dataTime:kst().slice(0,13).replace("T"," ")+":00",pm10Value:"24",pm10Grade1h:"1",pm25Value:"11",pm25Grade1h:"1"}
         ]}}});
         case "getUVIdxV5": return send(api([{date:now().slice(0,10),h0:"1",h24:"2",h48:"3"}]));
         case "address.json": case "keyword.json": return send(location(params.query||"",name));

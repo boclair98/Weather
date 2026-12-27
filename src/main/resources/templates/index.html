@@ -26,15 +26,15 @@
     <link rel="manifest" href="/manifest.webmanifest">
     <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
     <link rel="stylesheet" id="weatherWebfont" media="print" crossorigin href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
-    <link rel="stylesheet" href="/weather.css?v=20261227-2">
-    <link rel="stylesheet" href="/weather-letter.css?v=20261227-2">
-    <link rel="stylesheet" href="/weather-observatory.css?v=20261227-2">
-    <script defer src="/weather-letter.js?v=20261227-2"></script>
-    <script defer src="/weather-overview.js?v=20261227-2"></script>
-    <script defer src="/weather-chart.js?v=20261227-2"></script>
-    <script defer src="/weather-workspace.js?v=20261227-2"></script>
-    <script defer src="/weather-compare.js?v=20261227-2"></script>
-    <script defer src="/weather-app.js?v=20261227-2"
+    <link rel="stylesheet" href="/weather.css?v=20261227-3">
+    <link rel="stylesheet" href="/weather-letter.css?v=20261227-3">
+    <link rel="stylesheet" href="/weather-observatory.css?v=20261227-3">
+    <script defer src="/weather-letter.js?v=20261227-3"></script>
+    <script defer src="/weather-overview.js?v=20261227-3"></script>
+    <script defer src="/weather-chart.js?v=20261227-3"></script>
+    <script defer src="/weather-workspace.js?v=20261227-3"></script>
+    <script defer src="/weather-compare.js?v=20261227-3"></script>
+    <script defer src="/weather-app.js?v=20261227-3"
             th:attr="nonce=${cspNonce},data-signed-in=${signedIn}"></script>
 </head>
 <body>
@@ -90,7 +90,7 @@
                 <div class="weather-now-location">
                     <span class="weather-location-pin" aria-hidden="true"></span>
                     <h1 id="heroWeatherLocation" tabindex="-1">선택한 지역</h1>
-                    <span class="weather-live-badge" id="heroWeatherStatus">현재</span>
+                    <span class="weather-live-badge" id="heroWeatherStatus" aria-busy="false">오늘 날씨</span>
                 </div>
                         <div class="day-tabs" role="group" aria-label="예보 날짜">
                             <button class="day-tab selected" type="button" data-day-offset="0" aria-pressed="true">오늘</button>
@@ -109,7 +109,7 @@
                         <span id="heroWeatherFeelsLike">선택한 지역의 관측과 예보를 확인합니다.</span>
                     </div>
                 </div>
-                <p id="heroTemperatureRange" class="daily-range">하루 최저·최고 확인 중</p>
+                <p id="heroTemperatureRange" class="daily-range">하루 예보 확인 중</p>
                     <p id="rangeSource" class="range-source" hidden></p>
                 <div class="weather-now-metrics" role="group" aria-label="현재 날씨 지표">
                     <span id="heroWeatherPrecipitation">강수 확인 중</span>
@@ -117,6 +117,7 @@
                     <span id="heroWeatherHumidity">습도 확인 중</span>
                 </div>
                 <div class="weather-now-footer"><span id="heroWeatherObservedAt">관측 시각 확인 중</span><a class="weather-now-action" id="heroWeatherAction" href="#hourlyWeather"><span id="heroWeatherActionLabel">시간별 예보 보기</span><span aria-hidden="true">↓</span></a></div>
+                <p id="currentPending" class="range-source" role="status" hidden>현재 관측 확인 중</p>
                 <p id="currentError" class="source-error" role="status" hidden></p>
                 <button type="button" id="retryCurrent" class="retry-source" hidden>현재 관측 다시 확인</button>
                 </div>
@@ -188,17 +189,16 @@
                     </dl>
                     </section>
                     <section class="air-overview" aria-labelledby="airOverviewHeading">
-                    <h2 id="airOverviewHeading">우리 동네 공기질</h2>
-                    <p class="air-overview-note" id="airObservationContext">측정소 관측 자료를 확인하고 있어요.</p>
-                    <div class="air-quality-summary" role="group" aria-label="대기질 정보">
-                        <span class="air-quality-dot" aria-hidden="true"></span>
-                        <strong id="weatherAir">정보 확인 중</strong>
-                        <small id="weatherAirStation">에어코리아 자료</small>
+                    <h2 id="airOverviewHeading">지역 공기질</h2>
+                    <div class="air-quality-summary" role="group" aria-label="측정소와 자료 상태">
+                        <strong id="weatherAirStation">에어코리아</strong>
+                        <p class="air-overview-note" id="airObservationContext">측정소를 확인하고 있어요.</p>
+                        <span id="weatherAir" hidden>정보 확인 중</span>
                     </div>
                     <div class="air-reading-grid" id="airReadings" role="group" aria-label="미세먼지 측정값"></div>
                     <span class="visually-hidden" id="weatherLetterAir">확인 중</span>
                     <button class="retry-source" id="retryAir" type="button" hidden>공기질 다시 확인</button>
-                    <p class="air-data-note">기상 예보와 공기질은 각각의 관측·발표 시각을 기준으로 제공해요.</p>
+                    <p class="air-data-note">한 시간 단위 측정값이에요. 5분 안에 다시 조회하면 같은 자료가 보일 수 있어요.</p>
                     </section>
                     </div>
                     <section class="clothing-panel" aria-label="시간대별 옷차림">
@@ -389,7 +389,7 @@
                         </div>
                         <details class="mail-preview-section letter-preview-details">
                             <summary>특보 구역과 측정 자료</summary>
-                            <p id="briefingPreviewStyle">기온·강수 자료가 부족해 옷차림을 안내할 수 없어요.</p>
+                            <dl id="briefingPreviewStyle" class="mail-source-list"></dl>
                             <p id="briefingPreviewAction">확인할 준비물 정보가 아직 없어요.</p>
                         </details>
                     </div>

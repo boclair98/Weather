@@ -48,16 +48,19 @@ async function run(browser, width) {
         await page.waitForFunction(date =>
             document.querySelector('#hourlyWeather')?.dataset.forecastDate?.replaceAll('-','') === date &&
             document.querySelector('#weatherPreview[aria-busy="false"]') &&
+            document.querySelector('#heroWeatherStatus[aria-busy="false"]') &&
             document.querySelector('#warningBanner[aria-busy="false"]') &&
             !document.querySelector('#heroWeatherTemperature').textContent.includes('--'),
             kstDate(offset).replaceAll('-',''));
         assert.equal(await page.getAttribute('.day-tab[aria-pressed="true"]','data-day-offset'),String(offset));
         assert.match(await read('#heroWeatherLocation'),/유성구/);
         assert.match(await read('#heroWeatherTemperature'),/\d/);
+        assert.equal(await page.isVisible('#currentPending'),false);
+        assert.match(await read('#heroTemperatureRange'),/하루 예보 · 최저 .*최고/);
         assert.doesNotMatch(await read('#heroOuter'),/확인 중/);
         assert.doesNotMatch(await read('#nextPrecipitation'),/확인 중/);
         if (offset === 0) {
-            assert.match(await read('#heroWeatherStatus'),/관측/);
+            assert.match(await read('#heroWeatherStatus'),/^(현재|최근) 관측$/);
             assert.match(await read('#heroWeatherObservedAt'),/\d\d:\d\d/);
         } else {
             assert.doesNotMatch(await read('#heroWeatherCard'),/지금|현재 관측/);
@@ -66,6 +69,32 @@ async function run(browser, width) {
             await page.waitForSelector('#hourlyTrack .hourly-item');
         }
         await check('day ' + offset);
+    };
+    const captureAir = async theme => {
+        const air = page.locator('.air-overview');
+        await air.evaluate(el => el.scrollIntoView({block:'center',behavior:'instant'}));
+        await check('air ' + theme);
+        await snap('air-' + theme);
+        await goTop();
+    };
+    const checkStation = async (station, theme) => {
+        if (!station.endsWith(' 측정소')) return;
+        const panel = page.locator('.letter-preview-details');
+        const summary = panel.locator('summary');
+        assert.equal(await panel.evaluate(el => el.open), false);
+        await summary.focus();
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('#briefingPreviewStyle dd');
+        const values = await read('#briefingPreviewStyle');
+        assert.ok(values.includes(station), 'Web/preview station mismatch');
+        const timestamp = (await read('#airObservationContext')).match(/\d+월 \d+일 \d\d:\d\d/);
+        if (timestamp) assert.ok(values.includes(timestamp[0]), 'Web/preview timestamp mismatch');
+        await page.locator('#briefingPreviewStyle dd').filter({hasText:station}).scrollIntoViewIfNeeded();
+        await check('air in preview ' + theme);
+        if ([320,390,1440].includes(width)) await snap('mail-air-' + theme);
+        await summary.focus();
+        await page.keyboard.press('Space');
+        await page.waitForSelector('#briefingPreviewStyle',{state:'hidden'});
     };
     const preview = async offset => {
         await page.click('#previewBriefing');
@@ -104,6 +133,7 @@ async function run(browser, width) {
                 firstHour:document.querySelector('#hourlyTrack .hourly-item')?bottom('#hourlyTrack .hourly-item'):null};
         });
         await snap('forecast');
+        if ([320,390,1440].includes(width)) await captureAir('light');
         // A single normal status should leave clothing and supplies above the fixed menu.
         // Multiple or unresolved alerts can legitimately need more vertical space.
         const singleAlert = ['ACTIVE','SCHEDULED'].includes(warning)
@@ -124,6 +154,13 @@ async function run(browser, width) {
             await check('hour');
             await page.keyboard.press('Escape');
         }
+        const stationLabel = async () => (await read('#weatherAirStation')).replace(/^에어코리아 · /, '').trim();
+        if ([320,390,1440].includes(width)) {
+            const station = await stationLabel();
+            await preview(0);
+            await checkStation(station, 'light');
+            await page.keyboard.press('Escape');
+        }
         const offset = width===320 || width===390 || width===1440 ? 2 : 1;
         await page.click('.day-tab[data-day-offset="'+offset+'"]');
         await expectDay(offset);
@@ -142,8 +179,12 @@ async function run(browser, width) {
         await goTop();
         await check('dark');
         await snap('dark');
+        if ([320,390,1440].includes(width)) await captureAir('dark');
+        const station = await stationLabel();
+        if (!live) assert.equal(station,'대전 유성구 노은동 측정소');
         await preview(0);
         await snap('preview');
+        await checkStation(station, 'dark');
         await page.click('#subscribePreview');
         await page.waitForSelector('#subscriptionIntro[open]');
         assert.match(await read('#subscriptionIntroDescription'),/로그인.*이메일 인증/s);

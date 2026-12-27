@@ -132,14 +132,18 @@ public record WeatherMailBriefingDto(
             details.add(new Detail("바람과 습도", "바람 " + metric(weather.getWsd(), "m/s")
                     + " · 습도 " + metric(weather.getReh(), "%")));
         }
-        if (numeric(weather.getPm10Value()) || numeric(weather.getPm25Value())) {
+        if (present(weather.getAirQualityStation()) || numeric(weather.getPm10Value()) || numeric(weather.getPm25Value())) {
             String measured = sourceTime(weather.getAirQualityObservedAt());
+            String basis = switch (weather.getAirQualityStationBasis()) {
+                case "REGIONAL_REFERENCE" -> " · 같은 시·도의 참고 자료로, 현지 위험 판단에는 쓰지 않아요.";
+                case "DISTRICT_MATCH" -> " · 같은 시군구 관측";
+                default -> "";
+            };
+            String time = MISSING.equals(measured) ? "측정 시각 미확인"
+                    : ("UNKNOWN_TIME".equals(weather.getAirQualityStatus()) ? "원문 시각 " : "측정 ") + measured;
             details.add(new Detail("공기질 수치", "미세먼지 " + metric(weather.getPm10Value(), "㎍/㎥")
                     + " · 초미세먼지 " + metric(weather.getPm25Value(), "㎍/㎥")
-                    + (present(weather.getAirQualityStation()) ? " · " + weather.getAirQualityStation() + " 측정소" : " · 측정소 미확인")
-                    + (MISSING.equals(measured) ? " · 측정 시각 미확인" : " · 측정 " + measured)
-                    + ("REGIONAL_REFERENCE".equals(weather.getAirQualityStationBasis())
-                        ? " · 선택 지역과 일치하는 측정소가 없어 같은 시·도의 관측을 표시했어요." : "")));
+                    + " · " + weather.getAirQualityStationLabel() + " · " + time + basis));
         }
         if (weather.getUvIndex() >= 0) {
             details.add(new Detail("자외선", weather.getUvDisplay()));

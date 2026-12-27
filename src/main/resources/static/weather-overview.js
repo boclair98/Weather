@@ -135,8 +135,8 @@
 
         const low = number(daily?.morning?.tmn);
         const high = number(daily?.morning?.tmx);
-        set("heroTemperatureRange", !daily && loading ? "하루 최저·최고 확인 중" :
-            "하루 최저 " + (low === null ? "미제공" : format(low)) + "  ·  최고 " + (high === null ? "미제공" : format(high)));
+        set("heroTemperatureRange", !daily && loading ? "하루 예보 확인 중" :
+            "하루 예보 · 최저 " + (low === null ? "미제공" : format(low)) + "  ·  최고 " + (high === null ? "미제공" : format(high)));
         const source = daily?.morning?.rangeSource;
         get("rangeSource").hidden = !source;
         set("rangeSource", source ? source.fields + " · 기상청 " + formatTime(source.issuedAt) + " 발표" : "");

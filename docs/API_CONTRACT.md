@@ -58,7 +58,10 @@ GET /api/weather/current?nx=61&ny=125&locationName=강남역
 | `airQualityObservedAt` | 측정소 관측시각, `+09:00` 오프셋 포함. 없으면 `"-"` |
 | `airQualityStation` | 원천 측정소 이름, 확인할 수 없으면 `"-"` |
 | `airQualityStatus` | `CURRENT`, `PARTIAL`, `DELAYED`(2시간 초과), `UNKNOWN_TIME`, `OBSERVATION_ONLY`(다른 날짜에 현재 관측을 참고), `UNAVAILABLE`. 시각 미확인·지연 또는 다른 날의 관측으로 해당 예보 시각의 대기질을 단정하지 않음 |
-| `airQualityStationBasis` | `LOCATION_MATCH`: 지역명 일치 측정소, `REGIONAL_REFERENCE`: 지역 대표 측정소, `UNAVAILABLE`: 확인 불가. 물리적 최단거리 측정소라는 뜻은 아님 |
+| `airQualityStationBasis` | `LOCATION_MATCH` 행정주소와 지점명 일치, `DISTRICT_MATCH` 같은 시군구 확인, `REGIONAL_REFERENCE` 같은 시도 내 참고 자료, `UNAVAILABLE` 조회 불가. 최단거리를 계산하지 않음 |
+| `airQualityStationArea`, `airQualityStationLabel` | 확인된 관할과 지점명. 관할은 시도까지만 확인될 수 있음. 표시명은 웹과 메일에서 공유 |
+
+원천의 행 순서 대신 주소 일치 범위, 시각이 확인된 수치 유무, 최신 시각, 같은 시각의 유효 항목과 등급 수, 지점명 순으로 한 곳을 고릅니다. 행정주소에서 상호명은 제외합니다. 세종의 다른 읍면동, 시군구를 확인하지 못했거나 관할이 다른 지점은 시도 참고로만 표시합니다. 현지 추천·준비물·위험 알림에 쓰지 않습니다. 수집 당시 미래 시각은 캐시 보관 중에도 `UNKNOWN_TIME`을 유지합니다. 관할 자료와 갱신 절차는 [운영 문서](OPERATIONS.md#공기질-측정소-확인과-갱신)에 있습니다.
 
 값과 등급은 독립적으로 누락될 수 있습니다. 등급을 농도에서 임의 추정하거나 일부 '좋음'만으로 전체 공기질을 좋다고 표시하지 않습니다. 한 항목의 확인된 나쁨 경고는 다른 항목의 누락 때문에 지우지 않습니다. 원천 필드 구분은 [공공데이터포털 에어코리아 API 명세](https://www.data.go.kr/data/15073861/openapi.do)를 따릅니다.
 

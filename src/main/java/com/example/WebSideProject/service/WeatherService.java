@@ -32,6 +32,7 @@ import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.time.OffsetDateTime;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -82,7 +83,7 @@ public class WeatherService {
     // so reading a past issue can never overwrite the current hourly fallback.
     private final Cache<String, PublishedRange> morningRanges = Caffeine.newBuilder()
             .maximumSize(2048).expireAfterWrite(Duration.ofDays(1)).build();
-    private final Cache<String, String> airReadings = Caffeine.newBuilder()
+    private final Cache<String, List<AirQualityInfo.Reading>> airReadings = Caffeine.newBuilder()
             .maximumSize(24).expireAfterWrite(Duration.ofMinutes(5)).build();
     private final Cache<String, ForecastPayload> latestForecastSnapshots = Caffeine.newBuilder()
             .maximumSize(512)
@@ -774,27 +775,18 @@ public class WeatherService {
         }
     }
 
-    private String airStatus(AirQualityInfo air, LocalDate date) {
-        if ("UNAVAILABLE".equals(air.stationBasis())) return "UNAVAILABLE";
-        if ("-".equals(air.observedAt())) return "UNKNOWN_TIME";
-        Instant observed = java.time.OffsetDateTime.parse(air.observedAt()).toInstant();
-        Duration age = Duration.between(observed, clock.instant());
-        if (age.isNegative()) return "UNKNOWN_TIME";
-        if (age.compareTo(Duration.ofHours(2)) > 0) return "DELAYED";
-        if (!date.equals(koreanNow().toLocalDate())) return "OBSERVATION_ONLY";
-        return air.pm10Grade().isBlank() || air.pm25Grade().isBlank() ? "PARTIAL" : "CURRENT";
-    }
-
     private WeatherDto context(WeatherDto weather, SafetyInsightDto safety, AirQualityInfo air,
                                LocalDateTime start, LocalDateTime end) {
         if (safety == null) safety = SafetyInsightDto.empty();
         WarningReport report = safety.warnings();
         String title = report == null ? safety.weatherWarningTitle() : report.titlesAt(start, end);
+        var reading = air.reading();
         return weather.toBuilder()
-                .pm10Value(air.pm10Value()).pm10Grade(air.pm10Grade())
-                .pm25Value(air.pm25Value()).pm25Grade(air.pm25Grade())
-                .airQualityStation(air.stationName()).airQualityObservedAt(air.observedAt())
-                .airQualityStationBasis(air.stationBasis()).airQualityStatus(airStatus(air, start.toLocalDate()))
+                .pm10Value(reading.pm10Value()).pm10Grade(reading.pm10Grade())
+                .pm25Value(reading.pm25Value()).pm25Grade(reading.pm25Grade())
+                .airQualityStation(reading.name()).airQualityObservedAt(reading.observedAt())
+                .airQualityStationBasis(air.station().basis().name()).airQualityStationArea(air.station().area())
+                .airQualityStatus(air.status(clock.instant(), koreanNow().toLocalDate(), start.toLocalDate()))
                 .uvIndex(safety.uvAt(start)).pollenType(safety.pollenType()).pollenRiskLevel(safety.pollenRiskLevel())
                 .warningReport(report).weatherWarningTitle(title)
                 .weatherWarningDetails(report == null ? safety.weatherWarningDetails()
@@ -803,14 +795,15 @@ public class WeatherService {
     }
 
     private AirQualityInfo getAirQuality(String locationName) {
-        String sidoName = WeatherArea.from(locationName).province();
+        WeatherArea area = WeatherArea.from(locationName);
+        String sidoName = area.province();
         if (sidoName.isBlank() || "전남광주".equals(sidoName)) return AirQualityInfo.empty();
         String encodedApiKey = normalizePublicDataServiceKey(airQualityApiKey);
 
         URI uri = UriComponentsBuilder.fromUriString(airQualityBaseUrl + "/getCtprvnRltmMesureDnsty")
                 .queryParam("serviceKey", encodedApiKey)
                 .queryParam("returnType", "json")
-                .queryParam("numOfRows", 100)
+                .queryParam("numOfRows", 1000)
                 .queryParam("pageNo", 1)
                 .queryParam("sidoName", UriUtils.encode(sidoName, StandardCharsets.UTF_8))
                 .queryParam("ver", "1.3")
@@ -819,12 +812,11 @@ public class WeatherService {
 
         log.debug("미세먼지 API 요청: sidoName={}", sidoName);
 
-        String response = airReadings.get(sidoName, key -> {
-            String raw = restTemplate.getForObject(uri, String.class);
-            if ("UNAVAILABLE".equals(parseAirQualityResponse(raw, locationName).stationBasis())) return null;
-            return raw;
+        var readings = airReadings.get(sidoName, key -> {
+            var rows = parseAirQualityResponse(restTemplate.getForObject(uri, String.class));
+            return rows.isEmpty() ? null : rows;
         });
-        return response == null ? AirQualityInfo.empty() : parseAirQualityResponse(response, locationName);
+        return readings == null ? AirQualityInfo.empty() : AirQualityInfo.select(readings, area, clock.instant());
     }
 
     /**
@@ -836,7 +828,8 @@ public class WeatherService {
         return UriUtils.encode(decoded, StandardCharsets.UTF_8);
     }
 
-    private AirQualityInfo parseAirQualityResponse(String response, String locationName) {
+    private List<AirQualityInfo.Reading> parseAirQualityResponse(String response) {
+        Instant collectedAt = clock.instant();
         JSONObject json = new JSONObject(response);
         String resultCode = json.getJSONObject("response").getJSONObject("header").optString("resultCode", "");
         if (!"00".equals(resultCode)) {
@@ -847,35 +840,19 @@ public class WeatherService {
                 .getJSONObject("body")
                 .getJSONArray("items");
 
-        if (items.length() == 0) {
-            return AirQualityInfo.empty();
-        }
-
-        JSONObject selected = items.getJSONObject(0);
-        String stationBasis = "REGIONAL_REFERENCE";
-        // Only the administrative address identifies a station. A shop can be named after
-        // a different district. More specific address components win, independent of API order.
-        List<String> address = WeatherArea.addressParts(locationName);
-        int best = -1;
+        List<AirQualityInfo.Reading> rows = new ArrayList<>();
         for (int i = 0; i < items.length(); i++) {
-            JSONObject item = items.getJSONObject(i);
-            String stationName = item.optString("stationName", "").strip();
-            int match = stationName.isEmpty() ? -1 : address.indexOf(stationName);
-            if (match > best) {
-                selected = item;
-                stationBasis = "LOCATION_MATCH";
-                best = match;
-            }
+            JSONObject item = items.optJSONObject(i);
+            if (item == null) continue;
+            String name = item.optString("stationName", "").strip();
+            if (name.isBlank() || "-".equals(name)) continue;
+            String pm10 = airQualityValue(item, "pm10");
+            String pm25 = airQualityValue(item, "pm25");
+            rows.add(new AirQualityInfo.Reading(name, pm10, airQualityHourlyGrade(item, "pm10", pm10),
+                    pm25, airQualityHourlyGrade(item, "pm25", pm25),
+                    airQualityObservedAt(item.optString("dataTime", "")), collectedAt));
         }
-
-        String pm10 = airQualityValue(selected, "pm10");
-        String pm25 = airQualityValue(selected, "pm25");
-        return new AirQualityInfo(
-                selected.optString("stationName", "-"),
-                pm10, airQualityHourlyGrade(selected, "pm10", pm10),
-                pm25, airQualityHourlyGrade(selected, "pm25", pm25),
-                airQualityObservedAt(selected.optString("dataTime", "")), stationBasis
-        );
+        return List.copyOf(rows);
     }
 
     private String airQualityValue(JSONObject item, String pollutant) {
@@ -900,17 +877,18 @@ public class WeatherService {
         return !"-".equals(value) && grade.matches("[1-4]") ? grade : "";
     }
 
-    private String airQualityObservedAt(String value) {
+    private static final DateTimeFormatter AIR_TIME = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm")
+            .withResolverStyle(java.time.format.ResolverStyle.STRICT);
+
+    private OffsetDateTime airQualityObservedAt(String value) {
+        String text = value.strip();
         try {
-            if (value.trim().endsWith(" 24:00")) {
-                return LocalDate.parse(value.trim().substring(0, 10)).plusDays(1).atStartOfDay(KOREA_ZONE)
-                        .toOffsetDateTime().toString();
+            if (text.matches("\\d{4}-\\d\\d-\\d\\d 24:00")) {
+                return LocalDate.parse(text.substring(0, 10)).plusDays(1).atStartOfDay(KOREA_ZONE).toOffsetDateTime();
             }
-            return LocalDateTime.parse(value.trim(), DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm")
-                            .withResolverStyle(java.time.format.ResolverStyle.STRICT))
-                    .atZone(KOREA_ZONE).toOffsetDateTime().toString();
-        } catch (Exception ignored) {
-            return "-";
+            return LocalDateTime.parse(text, AIR_TIME).atZone(KOREA_ZONE).toOffsetDateTime();
+        } catch (java.time.DateTimeException ignored) {
+            return null;
         }
     }
 
@@ -1302,19 +1280,5 @@ public class WeatherService {
             String holdReason,
             List<String> packing
     ) {
-    }
-
-    private record AirQualityInfo(
-            String stationName,
-            String pm10Value,
-            String pm10Grade,
-            String pm25Value,
-            String pm25Grade,
-            String observedAt,
-            String stationBasis
-    ) {
-        private static AirQualityInfo empty() {
-            return new AirQualityInfo("-", "-", "", "-", "", "-", "UNAVAILABLE");
-        }
     }
 }

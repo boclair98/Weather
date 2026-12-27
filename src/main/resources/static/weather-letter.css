@@ -43,9 +43,6 @@ body { overflow-x: visible; font-family: "Pretendard Variable", Pretendard, -app
 #mainContent .hourly-item strong { font-variant-numeric: tabular-nums; }
 #mainContent .hourly-weather-header { flex-direction: column; gap: 6px; }
 #mainContent .hourly-rain-summary { font-size: 13px; }
-#mainContent .air-quality-summary { flex-wrap: wrap; padding: 16px 0; border-block: 1px solid var(--line); border-radius: 0; background: transparent; gap: 8px 12px; }
-#mainContent .air-quality-summary strong { min-width: 0; overflow-wrap: anywhere; }
-#mainContent .air-quality-summary small { width: 100%; padding-left: 22px; }
 #mainContent .secondary-insights > summary, #mainContent .advanced-tools > summary { min-height: 52px; }
 #mainContent .subscribe-drawer { box-shadow: none; border-radius: 16px; }
 #mainContent .subscribe-drawer > summary { min-height: 80px; }

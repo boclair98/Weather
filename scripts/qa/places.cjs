@@ -123,12 +123,43 @@ async function stations(browser,width) {
         console.log(width,step,'passed');
     } finally {await context.close();}
 }
+async function regionalStation(browser,width) {
+    const {page,context,errors} = await openPage(browser,width);
+    const read = id => page.locator('#' + id).innerText();
+    try {
+        step = 'A station in a different district is only a regional reference';
+        await page.goto(site);
+        await page.fill('#locationQuery','서울 송파구');
+        await page.click('#searchLocation');
+        // A unique administrative match opens directly in the isolated geocoder.
+        await ready(page);
+        assert.match(await read('heroWeatherLocation'),/송파구/);
+        assert.match(await read('airOverviewHeading'),/시·도 참고/);
+        assert.match(await read('weatherAirStation'),/서울 강남구 측정소/);
+        assert.match(await read('airObservationContext'),/현지 위험 판단에서 제외/);
+        await page.locator('.air-overview').evaluate(el=>el.scrollIntoView({behavior:'instant',block:'center'}));
+        await assertWidth(page,'reference station');
+        await capture(page,'regional-air-'+width);
+        await page.click('#previewBriefing');
+        await page.waitForSelector('#briefingPreviewDialog[open][aria-busy="false"]');
+        assert.match(await read('briefingPreviewAir'),/시·도 참고 관측/);
+        await page.click('.letter-preview-details summary');
+        const details = page.locator('#briefingPreviewStyle dd').filter({hasText:'서울 강남구 측정소'});
+        await details.scrollIntoViewIfNeeded();
+        assert.match(await details.innerText(),/현지 위험 판단에는 쓰지 않아요/);
+        await assertWidth(page,'mail reference station');
+        await capture(page,'regional-preview-'+width);
+        assert.deepEqual(errors,[]);
+        console.log(width,step,'passed');
+    } finally {await context.close();}
+}
 launch(async browser=>{
     if (process.argv.includes('--stations')) return stations(browser,390);
     const widths=process.argv.slice(2).map(Number);
     for (const width of widths.length ? widths : [320,390,768,1440]) {
         await exercise(browser,width);
         await stations(browser,width);
+        await regionalStation(browser,width);
     }
     console.log('PASS long addresses, locations, partial results and ambiguity');
 }).catch(error=>{console.error(step, error.message.slice(0,380), error.stack.split('\n').find(t=>t.includes('places.cjs:')));process.exitCode=1;});

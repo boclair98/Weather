@@ -40,6 +40,7 @@ public class WeatherDto {
     private String airQualityStation;
     private String airQualityObservedAt;
     private String airQualityStationBasis;
+    private String airQualityStationArea;
     private Integer uvIndex;
     private String pollenType;
     private Integer pollenRiskLevel;
@@ -105,6 +106,14 @@ public class WeatherDto {
 
     public String getAirQualityStation() {
         return valueOrDash(airQualityStation);
+    }
+
+    public String getAirQualityStationLabel() {
+        String name = getAirQualityStation();
+        if ("-".equals(name)) return "측정소 미확인";
+        String area = valueOrDash(airQualityStationArea);
+        if ("-".equals(area)) return name + " 측정소";
+        return (area.equals(name) || area.endsWith(" " + name) ? area : area + " " + name) + " 측정소";
     }
 
     public String getAirQualityObservedAt() {
@@ -553,7 +562,7 @@ public class WeatherDto {
     }
 
     public String getAirQualitySummary() {
-        if (!airRelevant()) return switch (airQualityStatus) {
+        if (!currentAirTime()) return switch (airQualityStatus) {
             case "DELAYED" -> "측정 지연 · 이전 관측";
             case "UNKNOWN_TIME" -> "측정 시각 미확인";
             case "OBSERVATION_ONLY" -> "최근 관측 · 선택일 예보 없음";
@@ -563,7 +572,8 @@ public class WeatherDto {
             return "대기질 정보 -";
         }
 
-        return "미세먼지 " + getPm10GradeLabel() + " / 초미세먼지 " + getPm25GradeLabel();
+        String prefix = "REGIONAL_REFERENCE".equals(airQualityStationBasis) ? "시·도 참고 관측 · " : "";
+        return prefix + "미세먼지 " + getPm10GradeLabel() + " / 초미세먼지 " + getPm25GradeLabel();
     }
 
     public String getAirQualityAdvice() {
@@ -1107,6 +1117,10 @@ public class WeatherDto {
     }
 
     private boolean airRelevant() {
+        return !"REGIONAL_REFERENCE".equals(airQualityStationBasis) && currentAirTime();
+    }
+
+    private boolean currentAirTime() {
         return airQualityStatus == null || "CURRENT".equals(airQualityStatus) || "PARTIAL".equals(airQualityStatus);
     }
 
@@ -1123,7 +1137,7 @@ public class WeatherDto {
             case "1" -> "좋음";
             case "2" -> "보통";
             case "3" -> "나쁨";
-            case "4" -> "매우나쁨";
+            case "4" -> "매우 나쁨";
             default -> "정보 없음";
         };
     }
@@ -1219,7 +1233,7 @@ public class WeatherDto {
         if ("-".equals(dustValue)) {
             return "-";
         }
-        if ("정보 없음".equals(gradeLabel)) {
+        if (!currentAirTime() || "정보 없음".equals(gradeLabel)) {
             return dustValue + "㎍/㎥";
         }
         return dustValue + "㎍/㎥ · " + gradeLabel;

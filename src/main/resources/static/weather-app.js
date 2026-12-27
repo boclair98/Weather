@@ -200,6 +200,7 @@
     let dailyLoading = false;
     let hoursLoading = false;
     let mailPreviewData = null;
+    let mailPreviewSequence = 0;
     let routeData = null;
     let routeVersion = 0;
     let locationSearchVersion = 0;
@@ -312,6 +313,8 @@
         }
         if (!briefingPreviewDialog.open) {
             if (document.activeElement === document.body) previewBriefingButton.focus({preventScroll: true});
+            mailPreviewData = null;
+            briefingPreviewDialog.querySelector(".letter-preview-details").open = false;
             briefingPreviewDialog.showModal();
         }
         briefingPreviewDialog.scrollTop = 0;
@@ -322,6 +325,8 @@
     async function loadBriefingPreview() {
         const location = selectedLocation;
         const version = weatherLoadVersion;
+        const sequence = ++mailPreviewSequence;
+        const active = () => sequence === mailPreviewSequence && version === weatherLoadVersion && briefingPreviewDialog.open;
         const params = new URLSearchParams({
             nx: location.nx, ny: location.ny, locationName: locationContext(location),
             dayOffset: forecastDayOffset, temperatureSensitivity: document.getElementById("temperatureSensitivity").value,
@@ -331,16 +336,33 @@
         document.getElementById("retryPreview").hidden = true;
         try {
             const data = await requestJson("/api/weather/mail-preview?" + params, {key: "mail-preview", forceRefresh: true});
-            if (version !== weatherLoadVersion || !briefingPreviewDialog.open) return;
+            if (!active()) return;
             mailPreviewData = data;
             renderBriefingPreview();
         } catch (error) {
-            if (version !== weatherLoadVersion || error.name === "AbortError") return;
+            if (!active() || error.name === "AbortError") return;
             briefingPreviewDecision.textContent = getNetworkError(error, "미리보기를 가져오지 못했어요.");
             document.getElementById("retryPreview").hidden = false;
         } finally {
-            briefingPreviewDialog.setAttribute("aria-busy","false");
+            if (active()) briefingPreviewDialog.setAttribute("aria-busy","false");
         }
+    }
+
+    function sourceTerms(row) {
+        const term = document.createElement("dt");
+        const body = document.createElement("dd");
+        term.textContent = row.label;
+        for (const [index, part] of row.text.split(/(\d+(?:\.\d+)?(?:㎍\/㎥|m\/s))/g).entries()) {
+            if (index % 2 === 0) {
+                body.append(part);
+            } else {
+                const measurement = document.createElement("span");
+                measurement.className = "measurement";
+                measurement.textContent = part;
+                body.append(measurement);
+            }
+        }
+        return [term, body];
     }
 
     function renderBriefingPreview() {
@@ -376,8 +398,9 @@
             return row;
         });
         document.getElementById("briefingPreviewPeriods").replaceChildren(...rows);
-        briefingPreviewStyle.textContent = details.filter(row => row.text !== row.highlight)
-            .map(row => row.label + " · " + row.text).join("\n");
+        const sources = details.filter(row => row.text && row.text !== row.highlight);
+        briefingPreviewStyle.replaceChildren(...sources.flatMap(sourceTerms));
+        briefingPreviewStyle.closest("details").hidden = !sources.length && !(rows.length && letter?.hourlyNotice);
         briefingPreviewAction.textContent = rows.length ? letter?.hourlyNotice || "" : "";
         if (!rows.length && letter?.hourlyNotice) {
             document.getElementById("briefingPreviewPeriods").textContent = letter.hourlyNotice;
@@ -848,6 +871,9 @@
         openSubscriptionPanel();
     });
     briefingPreviewDialog.addEventListener("close", () => {
+        if (briefingPreviewDialog.open) return;
+        mailPreviewSequence++;
+        briefingPreviewDialog.setAttribute("aria-busy", "false");
         requestControllers.get("mail-preview")?.abort();
         mailPreviewData = null;
         document.getElementById("retryPreview").hidden = true;
@@ -2195,6 +2221,8 @@
         document.getElementById("dailyError").hidden = true;
         document.getElementById("currentError").hidden = true;
         const dayOffset = forecastDayOffset;
+        heroWeatherStatus.setAttribute("aria-busy", "false");
+        document.getElementById("currentPending").hidden = true;
         latestWarnings = null;
         mailPreviewData = null;
         usingSnapshot = false;
@@ -2234,7 +2262,7 @@
         heroWeatherCard.dataset.state = "loading";
         heroWeatherCard.hidden = false;
         heroWeatherLocation.textContent = location.locationName || "선택한 위치";
-        heroWeatherStatus.textContent = forecastDayOffset === 0 ? "현재 날씨" : `${forecastDayOffset === 1 ? "내일" : "모레"} 예보`;
+        heroWeatherStatus.textContent = forecastDayOffset === 0 ? "오늘 날씨" : `${forecastDayOffset === 1 ? "내일" : "모레"} 예보`;
         heroWeatherTemperature.textContent = "···";
         heroWeatherCondition.textContent = "날씨를 불러오는 중이에요";
         heroWeatherFeelsLike.textContent = "기상청 관측과 예보를 확인합니다.";
@@ -2254,8 +2282,10 @@
         personalizationSummary.textContent = "활동 목적과 체감 성향을 반영하고 있어요.";
         decisionExplanation.textContent = "선택한 위치의 위험 요인을 분석합니다.";
         riskFactorList.replaceChildren();
+        document.getElementById("airOverviewHeading").textContent = "지역 공기질";
+        weatherAir.hidden = true;
         weatherAir.textContent = "정보 확인 중";
-        weatherAirStation.textContent = "에어코리아 자료";
+        weatherAirStation.textContent = "에어코리아";
         warningBanner.hidden = true;
         warningBanner.textContent = "";
         uvDisplay.textContent = "확인 중";
@@ -2378,8 +2408,9 @@
                 weatherPreviewMain.textContent = "일별 예보를 불러오지 못했어요";
                 const message = getNetworkError(error, "날씨 정보를 불러오지 못했어요. 잠시 후 다시 시도해주세요.");
                 weatherDetail.textContent = message;
+                weatherAir.hidden = false;
                 weatherAir.textContent = "측정 자료 없음";
-                weatherAirStation.textContent = "대기질 자료를 확인할 수 없어요";
+                weatherAirStation.textContent = "에어코리아";
                 document.getElementById("airObservationContext").textContent = "측정소와 관측 시각 미확인";
                 document.getElementById("airReadings").replaceChildren();
                 if (!currentObservation) updateDataFreshness(null);
@@ -2420,7 +2451,10 @@
         if (!isCurrentLoad()) return;
         document.getElementById("retryCurrent").hidden = true;
         document.getElementById("currentError").hidden = true;
-        if (!currentObservation && !dailyForecast) heroWeatherObservedAt.textContent = "현재 관측을 확인 중이에요";
+        heroWeatherStatus.setAttribute("aria-busy", "true");
+        const pending = document.getElementById("currentPending");
+        pending.hidden = !currentObservation && !dailyForecast;
+        if (pending.hidden) heroWeatherObservedAt.textContent = "현재 관측 확인 중";
         try {
             const params = new URLSearchParams({
                 nx: location.nx,
@@ -2449,6 +2483,11 @@
             errorNote.textContent = "현재 관측을 불러오지 못했어요.";
             errorNote.hidden = false;
             if (!currentObservation && !dailyForecast) heroWeatherObservedAt.textContent = "현재 관측 자료 없음";
+        } finally {
+            if (isCurrentLoad()) {
+                heroWeatherStatus.setAttribute("aria-busy", "false");
+                pending.hidden = true;
+            }
         }
     }
 
@@ -2707,18 +2746,23 @@
     }
 
     function renderAirReadings(weather) {
-        const stationBasis = weather.airQualityStationBasis === "REGIONAL_REFERENCE"
-            ? "지역 대표 측정소 · 선택 장소와 거리가 있을 수 있어요."
-            : weather.airQualityStationBasis === "LOCATION_MATCH"
-                ? "지역명과 일치한 측정소의 관측이에요."
-                : "측정소 관측 자료예요. 위치별 실제 공기질과 다를 수 있어요.";
+        const regional = weather.airQualityStationBasis === "REGIONAL_REFERENCE";
+        document.getElementById("airOverviewHeading").textContent = regional ? "시·도 참고 공기질" : "지역 공기질";
+        const stationBasis = ({
+            REGIONAL_REFERENCE: "현지 위험 판단에서 제외해요.",
+            DISTRICT_MATCH: "같은 시군구",
+            LOCATION_MATCH: "지역명 일치",
+            UNAVAILABLE: "측정소 미확인"
+        })[weather.airQualityStationBasis] || "측정 위치에 따라 공기질이 다를 수 있어요.";
         const airStates = {UNAVAILABLE: "측정 자료 조회 실패", DELAYED: "측정 지연 · 이전 관측",
             UNKNOWN_TIME: "측정 시각 미확인", PARTIAL: "측정 자료 일부 없음",
             OBSERVATION_ONLY: "최근 관측 · 선택일의 예보가 아니에요"};
         document.getElementById("retryAir").hidden = !["UNAVAILABLE","PARTIAL","DELAYED","UNKNOWN_TIME"].includes(weather.airQualityStatus);
-        if (airStates[weather.airQualityStatus]) weatherAir.textContent = airStates[weather.airQualityStatus];
+        weatherAir.hidden = weather.airQualityStatus === "CURRENT";
+        weatherAir.textContent = airStates[weather.airQualityStatus] || cleanWeatherLabel(weather.airQualitySummary, "측정 자료 없음");
+        const timeLabel = weather.airQualityStatus === "UNKNOWN_TIME" ? "원문 시각" : "관측";
         document.getElementById("airObservationContext").textContent = weather.airQualityObservedAt && weather.airQualityObservedAt !== "-"
-            ? `${stationBasis} 관측 ${formatIssuedAt(weather.airQualityObservedAt)}` : `${stationBasis} 관측 시각 정보 없음`;
+            ? `${timeLabel} ${formatIssuedAt(weather.airQualityObservedAt)} · ${stationBasis}` : stationBasis;
         const readings = [
             ["미세먼지 · PM10", weather.pm10Value, weather.pm10Grade],
             ["초미세먼지 · PM2.5", weather.pm25Value, weather.pm25Grade]
@@ -3333,6 +3377,8 @@
             heroWeatherWind.textContent = WeatherLetter.number(weather.wsd) === null
                 ? "바람 정보 없음" : `바람 ${weather.wsd}m/s`;
             heroWeatherObservedAt.textContent = (weather.fallbackData || usingSnapshot ? "이전 자료 · " : "") + "예보 발표 " + formatIssuedAt(weather.forecastIssuedAt);
+            // The forecast can arrive while the independent observation request is still in flight.
+            document.getElementById("currentPending").hidden = heroWeatherStatus.getAttribute("aria-busy") !== "true";
             setWeatherIcon(heroWeatherIcon, weatherIconKind(weather));
         }
         weatherPreview.className = `weather-preview weather-${theme}`;
@@ -3345,9 +3391,9 @@
         weatherPreviewMain.textContent = [condition, temperatureRange].filter(Boolean).join(" · ");
         updateDataFreshness(weather.dataFetchedAt, Boolean(weather.fallbackData));
         document.getElementById("scorePeriod").textContent = (weather.forecastLabel || "선택 시각") + " · 외출 점수";
-        weatherAir.textContent = cleanWeatherLabel(weather.airQualitySummary, "측정 자료 없음");
         weatherAirStation.textContent = weather.airQualityStation && weather.airQualityStation !== "-"
-            ? `측정소 ${weather.airQualityStation}` : "에어코리아 · 측정소 정보 없음";
+            ? "에어코리아 · " + (weather.airQualityStationLabel || weather.airQualityStation + " 측정소")
+            : "에어코리아";
         renderAirReadings(weather);
         uvDisplay.textContent = weather.uvDisplay || "-";
         uvAdvice.textContent = weather.uvAdvice || "자외선 정보를 확인해주세요.";

@@ -150,6 +150,28 @@ async function run() {
         assert.ok(h.aborted.includes('hourly'));
     });
 
+    await check('stale observations cannot settle a new location, and future days skip observations', async () => {
+        const h = harness();
+        h.ctx.selectedLocation = first;
+        h.ctx.loadWeatherPreview(first);
+        h.ctx.selectedLocation = second;
+        h.ctx.loadWeatherPreview(second);
+        h.take('current', first.locationName).reject(new Error('Late reply'));
+        await flush();
+        assert.equal(h.ctx.heroWeatherStatus.getAttribute('aria-busy'), 'true');
+        assert.equal(h.nodes.get('currentError').hidden, true);
+        const late = h.take('current', second.locationName);
+        h.ctx.forecastDayOffset = 2;
+        h.ctx.loadWeatherPreview(second);
+        assert.equal(h.ctx.heroWeatherStatus.getAttribute('aria-busy'), 'false');
+        late.resolve({temperature: 13, observedAt: new Date().toISOString()});
+        await flush();
+        assert.equal(h.ctx.currentObservation, null);
+        assert.equal(h.nodes.get('currentPending').hidden, true);
+        assert.equal(h.ctx.heroWeatherStatus.textContent, '모레 예보');
+        assert.ok(!h.pending.some(request => request.key === 'current'));
+    });
+
     await check('old hourly failures and finally cannot end the new loading state', async () => {
         const h = harness();
         h.ctx.selectedLocation = first;

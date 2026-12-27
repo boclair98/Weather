@@ -87,7 +87,38 @@ async function exercise(browser) {
         await hidden('#dailyError');
         await ready(page);
         await page.waitForFunction(()=>document.querySelector('#weatherAirStation').innerText.includes('유성구'));
+        assert.match(await text('#weatherAirStation'),/대전 유성구 노은동 측정소/);
+        assert.match(await text('#airObservationContext'),/같은 시군구/);
         expectRequests(['daily']);
+
+        log('A provisional forecast explicitly identifies the pending observation');
+        const observation = barrier();
+        stubs.set('current',async route=>{
+            await observation.promise;
+            await route.continue();
+        });
+        await click('#refreshWeather');
+        await ready(page);
+        await visible('#currentPending');
+        assert.equal(await page.getAttribute('#heroWeatherStatus','aria-busy'),'true');
+        assert.match(await text('#currentPending'),/현재 관측 확인 중/);
+        assert.match(await text('#heroWeatherStatus'),/예보/);
+        assert.match(await text('#heroWeatherObservedAt'),/예보 발표/);
+        assert.match(await text('#heroTemperatureRange'),/하루 예보 · 최저 .*최고/);
+        assert.ok(await query('#hourlyTrack .hourly-item').count());
+        await assertWidth(page,'provisional forecast');
+        await page.evaluate(() => window.scrollTo({top:0,behavior:'instant'}));
+        const pendingBox = await query('#currentPending').boundingBox();
+        const bottomMenu = await query('#mobileWeatherNav').boundingBox();
+        assert.ok(bottomMenu && pendingBox && pendingBox.y >= 0 && pendingBox.y + pendingBox.height <= bottomMenu.y);
+        await capture(page,'pending-current-390');
+        observation.release();
+        await visible('#heroWeatherStatus[aria-busy="false"]');
+        assert.equal(await text('#heroWeatherStatus'),'현재 관측');
+        assert.match(await text('#heroWeatherObservedAt'),/^관측 /);
+        await hidden('#currentPending');
+        stubs.clear();
+        expectRequests(['current','daily','warnings','hourly']);
 
         log('Independent retries for current, hourly, mail and missing air measurement time');
         failed.add('hourly');
@@ -105,6 +136,8 @@ async function exercise(browser) {
         await click('#refreshWeather');
         await visible('#hourlyError');
         await visible('#currentError');
+        await hidden('#currentPending');
+        assert.equal(await page.getAttribute('#heroWeatherStatus','aria-busy'),'false');
         await visible('#retryAir');
         await visible('#weatherPreview[aria-busy="false"]');
         assert.match(await text('#heroWeatherStatus'),/예보/);
@@ -140,6 +173,33 @@ async function exercise(browser) {
         await page.waitForFunction(()=>document.querySelector('#briefingPreviewDecisionDetail').textContent.includes('°'));
         expectRequests(['mail-preview','mail-preview']);
         await page.keyboard.press('Escape');
+
+        log('Closing and reopening a slow preview waits for the latest response');
+        const firstMail = barrier(), lastMail = barrier(), staleMail = barrier(), newMail = barrier();
+        let attempt = 0;
+        stubs.set('mail-preview', async route => {
+            const old = ++attempt === 1;
+            const response = await route.fetch();
+            const letter = await response.json();
+            if (old) letter.headline = '취소한 편지';
+            (old ? firstMail : lastMail).release();
+            await (old ? staleMail : newMail).promise;
+            await route.fulfill({response, json:letter}).catch(()=>{});
+        });
+        await click('#previewBriefing');
+        await Promise.race([firstMail.promise,sleep(12000).then(()=>{throw Error('First preview request stalled');})]);
+        await page.keyboard.press('Escape');
+        await click('#previewBriefing');
+        await Promise.race([lastMail.promise,sleep(12000).then(()=>{throw Error('New preview request stalled');})]);
+        staleMail.release();
+        await visible('#briefingPreviewDialog[open][aria-busy="true"]');
+        newMail.release();
+        await visible('#briefingPreviewDialog[open][aria-busy="false"]');
+        assert.doesNotMatch(await text('#briefingPreviewDecision'),/취소한 편지/);
+        assert.match(await text('#briefingPreviewDecisionDetail'),/°/);
+        await page.keyboard.press('Escape');
+        stubs.clear();
+        expectRequests(['mail-preview','mail-preview']);
 
         log('Region-specific cached forecast includes timestamp, disables recommendations and clears after retry');
         failed.add('daily');
