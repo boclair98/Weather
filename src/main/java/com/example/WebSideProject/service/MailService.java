@@ -136,12 +136,19 @@ public class MailService {
             context.setVariable("locationName", valueOrDash(user.getLocationName()));
             context.setVariable("weather", styledWeather);
             context.setVariable("briefing", briefing);
-            context.setVariable("dashboardUrl", appBaseUrl);
+            String dashboardUrl = forecastUrl(user, styledWeather);
+            String manageUrl = appBaseUrl + "#manage-subscription";
+            String warning = slot != null && slot.fingerprint() != null ? subject : null;
+            context.setVariable("dashboardUrl", dashboardUrl);
+            context.setVariable("manageUrl", manageUrl);
+            context.setVariable("alertSummary", warning);
             String unsubscribeUrl = slot == null ? null : appBaseUrl + "/api/users/unsubscribe?token=" + encode(user.getUnsubscribeToken());
             context.setVariable("unsubscribeUrl", unsubscribeUrl);
 
             String html = templateEngine.process("weather-mail", context);
-            helper.setText(briefing.plainText(valueOrDash(user.getLocationName()), appBaseUrl, unsubscribeUrl)
+            helper.setText((warning == null ? "" : warning + "\n\n")
+                    + briefing.plainText(valueOrDash(user.getLocationName()), dashboardUrl, unsubscribeUrl)
+                    + (slot == null ? "" : "\n알림 설정 관리 " + manageUrl)
                     + "\n자료 제공: " + styledWeather.getDataSourceName() + " · " + styledWeather.getDataSourceUrl(), html);
 
         } catch (MessagingException | RuntimeException failure) {
@@ -185,6 +192,20 @@ public class MailService {
         }
         if (weather == null) weatherMailHistoryService.recordPreparationFailure(user, slot.period(), failure);
         else weatherMailHistoryService.recordFailure(user, weather, failure);
+    }
+
+    // The fragment is consumed locally. Never include street addresses, POIs,
+    // recipient identifiers, exact coordinates or the unsubscribe credential.
+    String forecastUrl(User user, WeatherDto point) {
+        WeatherArea area = WeatherArea.from(user.getLocationName());
+        String label = area.province();
+        if (!label.isBlank() && area.district().matches("[가-힣]{1,10}[시군구]")) label = area.label();
+        if (label.isBlank()) label = "메일 수신 지역";
+        String date = valueOrDash(point.getDate()).replace("-", "");
+        String time = valueOrDash(point.getTime()).replace(":", "");
+        return appBaseUrl + "#forecast?location=" + encode(label) + "&nx=" + user.getNx() + "&ny=" + user.getNy()
+                + (date.matches("[0-9]{8}") ? "&date=" + date : "")
+                + (time.matches("([01][0-9]|2[0-3])00") ? "&hour=" + time.substring(0, 2) : "");
     }
 
     private String encode(String value) {

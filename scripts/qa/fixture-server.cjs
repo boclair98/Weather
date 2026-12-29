@@ -170,14 +170,35 @@ Object.assign(env,{
 });
 const java=process.env.JAVA_HOME?path.join(process.env.JAVA_HOME,"bin",process.platform==="win32"?"java.exe":"java"):"java";
 const resources=pathToFileURL(path.join(root,"src/main/resources")).href;
-const args = ["-Xmx256m","-XX:TieredStopAtLevel=1","-XX:ActiveProcessorCount=2","-Dfile.encoding=UTF-8","-Duser.timezone="+(process.argv.includes("--utc") ? "UTC" : "Asia/Seoul"),
+const args = ["-Xmx256m",...(process.argv.includes("--default-tiering") ? [] : ["-XX:TieredStopAtLevel=1"]),"-XX:ActiveProcessorCount=2","-Dfile.encoding=UTF-8","-Duser.timezone="+(process.argv.includes("--utc") ? "UTC" : "Asia/Seoul"),
     "-jar",path.resolve(root,"build/libs",first)];
 if(!process.env.WEATHER_QA_PACKAGED) args.push("--spring.thymeleaf.prefix="+resources+"/templates/","--spring.web.resources.static-locations="+resources+"/static/");
 async function start() {
     const release = process.env.WEATHER_QA_PG_BIN
         ? await require('./postgres.cjs').startDatabase(port+3,env,path.resolve(root,"build/libs",first)) : ()=>{};
     const runner=spawn(java,args,{cwd:root,env,windowsHide:true,stdio:"inherit"});
-    runner.on("close",code=>{server.close();smtp.close();release();process.exitCode=code||0;});
+    let measured = false;
+    runner.on("close",code=>{server.close();smtp.close();release();process.exitCode=measured ? 0 : code||0;});
+    if (process.argv.includes("--startup-probe")) {
+        const started = Date.now();
+        const probe = async () => {
+            if (runner.exitCode !== null || runner.signalCode) return;
+            try {
+                const response = await fetch("http://"+host+":"+port+"/actuator/health/readiness",{
+                    signal:AbortSignal.timeout(3000),redirect:"error"
+                });
+                if(response.ok && (await response.json()).status === "UP") {
+                    console.log("Local readiness ms",Date.now()-started);
+                    measured = true;
+                    runner.kill();
+                    return;
+                }
+            } catch { /* The JVM may not yet be listening. */ }
+            if (Date.now()-started < 150000) setTimeout(probe,200);
+            else runner.kill();
+        };
+        setTimeout(probe,1000);
+    }
     for (const sig of ["SIGTERM","SIGINT"]) process.on(sig,()=>runner.kill());
 }
 start().catch(error=>{

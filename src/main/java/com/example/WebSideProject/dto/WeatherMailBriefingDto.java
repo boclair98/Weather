@@ -149,6 +149,10 @@ public record WeatherMailBriefingDto(
             details.add(new Detail("자외선", weather.getUvDisplay()));
         }
 
+        if (weather.isPollenRisk()) {
+            details.add(Detail.primary("꽃가루", weather.getPollenDisplay() + " · " + weather.getPollenAdvice()));
+        }
+
         boolean hasReadings = hours.stream().anyMatch(WeatherMailBriefingDto::hasReading);
         String hourlyNotice = staleHours
                 ? "이전 자료로만 확인돼 시간별 예보를 제외했어요. 최신 예보는 사이트에서 확인해 주세요."

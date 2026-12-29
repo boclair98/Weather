@@ -27,7 +27,7 @@ class FrontendContractTest {
             context.setVariable("cspNonce", "test-nonce");
             String rendered = engine.process("index", context);
             assertThat(rendered.trim()).endsWith("</html>");
-            assertThat(rendered).contains("nonce=\"test-nonce\"", "weather-app.js?v=20261227-4", "weather-chart.js",
+            assertThat(rendered).contains("nonce=\"test-nonce\"", "weather-app.js?v=20261230-1", "weather-chart.js",
                     "data-signed-in=\"" + signedIn + "\"");
             assertThat(rendered).doesNotContain("function renderAirReadings");
         }
@@ -39,7 +39,7 @@ class FrontendContractTest {
 
         assertThat(html)
                 .contains("/manifest.webmanifest")
-                .contains("/weather.css?v=20261227-4")
+                .contains("/weather.css?v=20261230-1")
                 .contains("data-day-offset=\"0\"")
                 .contains("data-day-offset=\"1\"")
                 .contains("data-day-offset=\"2\"")
@@ -168,11 +168,11 @@ class FrontendContractTest {
         String worker = classpathText("/static/service-worker-v18.js");
 
         assertThat(worker)
-                .contains("weather-shell-v45")
-                .contains("/weather-app.js?v=20261227-4")
-                .contains("/weather-overview.js?v=20261227-4")
-                .contains("weather.css?v=20261227-4")
-                .contains("weather-observatory.css?v=20261227-4")
+                .contains("weather-shell-v46")
+                .contains("/weather-app.js?v=20261230-1")
+                .contains("/weather-overview.js?v=20261230-1")
+                .contains("weather.css?v=20261230-1")
+                .contains("weather-observatory.css?v=20261230-1")
                 .contains("url.pathname.startsWith(\"/api/\")")
                 .contains("request.mode === \"navigate\"")
                 .contains("OFFLINE")

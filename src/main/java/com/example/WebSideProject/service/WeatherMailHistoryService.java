@@ -24,17 +24,17 @@ public class WeatherMailHistoryService {
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void recordSuccess(User user, WeatherDto weather) {
-        save(user, weather, WeatherPeriod.fromLabel(weather.getPeriodLabel()), MailSendStatus.SUCCESS, null);
+        save(user, weather, deliveryPeriod(weather), MailSendStatus.SUCCESS, null);
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void recordFailure(User user, WeatherDto weather, Exception exception) {
-        save(user, weather, WeatherPeriod.fromLabel(weather.getPeriodLabel()), MailSendStatus.FAILED, getErrorMessage(exception));
+        save(user, weather, deliveryPeriod(weather), MailSendStatus.FAILED, getErrorMessage(exception));
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void recordUnknown(User user, WeatherDto weather, Exception exception) {
-        save(user, weather, WeatherPeriod.fromLabel(weather.getPeriodLabel()), MailSendStatus.UNKNOWN, getErrorMessage(exception));
+        save(user, weather, deliveryPeriod(weather), MailSendStatus.UNKNOWN, getErrorMessage(exception));
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
@@ -58,6 +58,13 @@ public class WeatherMailHistoryService {
         return histories.stream()
                 .map(WeatherMailHistoryDto.Response::from)
                 .toList();
+    }
+
+    private WeatherPeriod deliveryPeriod(WeatherDto weather) {
+        if ("첫 브리핑".equals(weather.getPeriodLabel())) {
+            return WeatherPeriod.at(java.time.LocalTime.now(java.time.ZoneId.of("Asia/Seoul")));
+        }
+        return WeatherPeriod.fromLabel(weather.getPeriodLabel());
     }
 
     private void save(User user, WeatherDto weather, WeatherPeriod period, MailSendStatus status, String errorMessage) {

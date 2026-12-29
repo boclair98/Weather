@@ -62,6 +62,7 @@ public class WeatherSafetyService {
 
     private static final Duration BULLETIN_TTL = Duration.ofMinutes(2);
     private final AtomicLong nextPrefetchMillis = new AtomicLong();
+    private final ConcurrentRead<LocalDate, RawBulletin> nationalReads = new ConcurrentRead<>();
     private final Cache<LocalDate, RawBulletin> bulletins = Caffeine.newBuilder()
             .maximumSize(2).expireAfterWrite(BULLETIN_TTL).build();
     private final Cache<String, Map<LocalDateTime,Integer>> uv = Caffeine.newBuilder()
@@ -160,7 +161,7 @@ public class WeatherSafetyService {
         LocalDate date = koreanNow().toLocalDate();
         if (bulletins.getIfPresent(date) != null ||
                 !nextPrefetchMillis.compareAndSet(next, now + BULLETIN_TTL.toMillis())) return;
-        reads.start("national-warnings", () -> bulletins.get(date, this::readBulletins), null);
+        reads.start("national-warnings", () -> nationalBulletin(date), null);
     }
 
     public WarningReport getWarnings(String locationName) {
@@ -168,7 +169,7 @@ public class WeatherSafetyService {
         if (region.province().isBlank() || isBlank(warningApiKey)) return WarningReport.unavailable(region.label());
         try {
             LocalDate today = koreanNow().toLocalDate();
-            RawBulletin raw = bulletins.get(today, this::readBulletins);
+            RawBulletin raw = nationalBulletin(today);
             LocalDateTime now = koreanNow();
             if (raw != null && today.equals(now.toLocalDate())) {
                 WarningReport report = raw.resolve(region, now);
@@ -179,6 +180,10 @@ public class WeatherSafetyService {
             log.warn("기상특보 현황을 확인하지 못했습니다.");
         }
         return WarningReport.unavailable(region.label());
+    }
+
+    private RawBulletin nationalBulletin(LocalDate date) {
+        return nationalReads.share(date, () -> bulletins.get(date, this::readBulletins));
     }
 
     private RawBulletin readBulletins(LocalDate date) {

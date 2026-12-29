@@ -6,7 +6,7 @@ const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../src/main/resources/static/service-worker-v18.js'), 'utf8');
 const currentCache = source.match(/const CACHE_NAME = "([^"]+)"/)[1];
 const origin = 'https://weather.example.test';
-const asset = '/weather.css?v=20261227-4';
+const asset = '/weather.css?v=20261230-1';
 const tick = () => new Promise(setImmediate);
 function deferred() {
     let resolve, reject;
@@ -79,15 +79,19 @@ async function run() {
     await check('installation precaches a static offline document, not account-specific homepage HTML', async () => {
         const h = harness();
         await h.dispatch('install').settle();
-        assert.equal(h.calls.addAll.length, 1);
+        const urls = h.calls.addAll.flat();
+        const offline = fs.readFileSync(path.join(__dirname, '../src/main/resources/static/offline.html'), 'utf8');
         assert.ok(h.calls.addAll[0].includes('/offline.html'));
-    const page = fs.readFileSync(path.join(__dirname, '../src/main/resources/templates/index.html'), 'utf8');
-    const scripts = [...page.matchAll(/(?:href|src)="(\/weather[-\w]+\.(?:css|js)\?v=[^"]+)"/g)];
-    assert.ok(scripts.length >= 7);
-    for (const [,url] of scripts) assert.ok(h.calls.addAll[0].includes(url), url);
-    for (const url of h.calls.addAll[0]) assert.ok(fs.existsSync(path.join(__dirname, '../src/main/resources/static',url.split('?')[0])),url);
-        assert.ok(!h.calls.addAll[0].includes('/'));
-        assert.ok(h.calls.addAll[0].every(url => !url.startsWith('/api/') && !url.includes('emailVerified')));
+        for (const [,url] of offline.matchAll(/(?:href|src)="(\/[^"]+)"/g)) {
+            assert.ok(h.calls.addAll[0].includes(url), url);
+        }
+        const page = fs.readFileSync(path.join(__dirname, '../src/main/resources/templates/index.html'), 'utf8');
+        const scripts = [...page.matchAll(/(?:href|src)="(\/weather[-\w]+\.(?:css|js)\?v=[^"]+)"/g)];
+        assert.ok(scripts.length >= 7);
+        for (const [,url] of scripts) assert.ok(urls.includes(url), url);
+        for (const url of urls) assert.ok(fs.existsSync(path.join(__dirname, '../src/main/resources/static',url.split('?')[0])),url);
+        assert.ok(!urls.includes('/'));
+        assert.ok(urls.every(url => !url.startsWith('/api/') && !url.includes('emailVerified')));
         assert.deepEqual(h.calls.open, [currentCache]);
         assert.equal(h.calls.skipped, 1);
     });
@@ -268,13 +272,20 @@ async function run() {
         assert.equal(response.status, 200);
         assert.deepEqual(h.calls.put, []);
     });
-    await check('failed shell precaching does not reject installation or prevent activation', async () => {
+    await check('a failed required file retains the last usable offline version', async () => {
         const h = harness({onAddAll: async () => { throw new Error('Offline precache failed'); }});
-        await h.dispatch('install').settle();
+        await assert.rejects(h.dispatch('install').settle(), /Offline precache failed/);
         assert.equal(h.calls.addAll.length, 1);
+        assert.equal(h.calls.skipped, 0);
+        assert.deepEqual(h.calls.deleted, []);
+    });
+    await check('a failed optional asset does not discard a complete offline document', async () => {
+        const h = harness({onAddAll: async paths => {
+            if (paths.includes('/weather-icon-512.png')) throw new Error('icon unavailable');
+        }});
+        await h.dispatch('install').settle();
+        assert.ok(h.calls.addAll.flat().includes('/weather-icon-512.png'));
         assert.equal(h.calls.skipped, 1);
-        await h.dispatch('activate').settle();
-        assert.equal(h.calls.claimed, 1);
     });
     await check('denied cache listing still allows the safer worker to claim clients', async () => {
         const h = harness({onKeys: async () => { throw new Error('SecurityError'); }});

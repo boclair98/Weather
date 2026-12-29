@@ -171,6 +171,24 @@ class WeatherServiceTimezoneTest {
     }
 
     @Test
+    void noUsableHoursTodayDoNotTurnTheLetterIntoTomorrowsForecast() {
+        var rest = new ForecastRestTemplate();
+        var service = service(rest, "2026-10-23T20:08:00Z");
+        assertThat(service.getHourlyWeather(60, 127, "서울", 0).minimumTemperature()).isEqualTo(18);
+        rest.missingToday = true;
+        ReflectionTestUtils.setField(service, "clock", utcClock("2026-10-23T20:12:00Z"));
+        var preview = service.previewMail(60, 127, "서울", 0, null, null);
+        assertThat(preview.editionLabel()).startsWith("오늘");
+        assertThat(preview.fallback()).isTrue();
+        var user = com.example.WebSideProject.entity.User.builder().nx(60).ny(127).locationName("서울").build();
+        assertThat(service.getAlertWindow(user, WeatherPeriod.MORNING).hourly().provenance().fallback()).isTrue();
+        assertThatThrownBy(() -> service(rest, "2026-10-23T20:12:00Z").getDeliveryWeather(user, null))
+                .isInstanceOf(IllegalStateException.class);
+        rest.missingToday = false;
+        assertThat(service.previewMail(60, 127, "서울", 0, null, null).fallback()).isFalse();
+    }
+
+    @Test
     void fillsOnlyMissingSameGridDayExtremesWithoutReplacingTheNewerIssue() {
         ForecastRestTemplate rest = new ForecastRestTemplate();
         rest.missingLow = true;
@@ -269,6 +287,7 @@ class WeatherServiceTimezoneTest {
         private int requests;
         private boolean unavailable;
         private String onlyDate;
+        private boolean missingToday;
         private boolean missingLow;
         private boolean snowAtSix;
         private String badSupplement = "";
@@ -307,7 +326,7 @@ class WeatherServiceTimezoneTest {
                             List.of("REH", "50"), List.of("WSD", "2.0"), List.of("SKY", "3")
                     )) {
                         items.put(new JSONObject().put("fcstDate", date).put("fcstTime", time)
-                                .put("category", field.get(0)).put("fcstValue", field.get(1)));
+                                .put("category", field.get(0)).put("fcstValue", missingToday && offset == 0 ? "-999" : field.get(1)));
                     }
                 }
             }

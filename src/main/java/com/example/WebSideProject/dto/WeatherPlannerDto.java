@@ -29,16 +29,18 @@ public record WeatherPlannerDto(
         boolean complete = forecasts.stream().allMatch(daily -> List.of(
                 daily.morning(), daily.afternoon(), daily.evening()
         ).stream().allMatch(WeatherDto::hasCoreWeatherData));
+        boolean assessed = plans.stream().anyMatch(day -> day.averageScore() >= 0);
+        String unavailable = assessed ? "추천 보류" : "자료 부족";
         String headline = recommended == null
-                ? plans.stream().anyMatch(day -> day.averageScore() >= 0) ? "추천할 만한 대표 시간이 없어요." : "예보 자료가 부족해 3일 일정을 비교할 수 없어요."
+                ? assessed ? "추천할 만한 대표 시간이 없어요." : "예보 자료가 부족해 3일 일정을 비교할 수 없어요."
                 : complete
                     ? recommended.dayLabel() + " " + recommended.bestPeriodLabel() + " · 대표 예보 중 외출 부담이 가장 적어요."
                     : "확인된 예보에서는 " + recommended.dayLabel() + " " + recommended.bestPeriodLabel() + " 예보를 참고해 주세요.";
 
         return new WeatherPlannerDto(
                 locationName == null || locationName.isBlank() ? "선택 위치" : locationName,
-                recommended == null ? "자료 부족" : recommended.dayLabel(),
-                recommended == null ? "자료 부족" : recommended.bestPeriodLabel(),
+                recommended == null ? unavailable : recommended.dayLabel(),
+                recommended == null ? unavailable : recommended.bestPeriodLabel(),
                 headline,
                 plans,
                 buildPackingChecklist(forecasts),

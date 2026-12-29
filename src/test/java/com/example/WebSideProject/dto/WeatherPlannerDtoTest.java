@@ -108,7 +108,10 @@ class WeatherPlannerDtoTest {
         for (var point : List.of(
                 clear.toBuilder().warningReport(WarningReport.unavailable("서울")).build(),
                 clear.toBuilder().fallbackData(true).build(), clear.toBuilder().wsd("9").build())) {
-            var plan = WeatherPlannerDto.from("서울", List.of(daily(point, point, point))).days().get(0);
+            var planner = WeatherPlannerDto.from("서울", List.of(daily(point, point, point)));
+            var plan = planner.days().get(0);
+            assertThat(planner.recommendedDayLabel()).isEqualTo("추천 보류");
+            assertThat(planner.recommendedPeriodLabel()).isEqualTo("추천 보류");
             assertThat(point.canRecommend()).isFalse();
             assertThat(point.getSummaryMessage() + point.getDetailedWeatherMessage() + point.getSmartAlertSummary())
                     .doesNotContain("산책하기 좋은", "특별한 위험 신호 없음", "외출하기 좋은");

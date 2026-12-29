@@ -25,18 +25,7 @@
             results.removeAttribute('aria-busy');
         }
         function comparisonName(place) {
-            const peers = places.filter(item => item.locationName === place.locationName);
-            if (peers.length < 2) return place.locationName;
-            const parts = (place.regionName || '').trim().split(/\s+/);
-            // Use the shortest distinguishing prefix with at least city and district.
-            for (let length = Math.min(2, parts.length); length <= parts.length; length++) {
-                const prefix = parts.slice(0, length).join(' ');
-                if (prefix && prefix !== place.locationName &&
-                        peers.every(item => item === place || (item.regionName || '').trim().split(/\s+/).slice(0,length).join(' ') !== prefix)) {
-                    return place.locationName + ' · ' + prefix;
-                }
-            }
-            return place.locationName + ' · ' + (peers.indexOf(place) + 1) + '번';
+            return WeatherWorkspace.displayName(place, places);
         }
         function selected() {
             return [...choices.querySelectorAll('input:checked')].map(input => places[Number(input.value)]).filter(Boolean);

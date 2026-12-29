@@ -102,9 +102,6 @@ public class SmartWeatherAlertScheduler {
     }
 
     private WeatherPeriod currentPeriod() {
-        int hour = LocalTime.now(clock.withZone(KOREA_ZONE)).getHour();
-        if (hour < 11) return WeatherPeriod.MORNING;
-        if (hour < 17) return WeatherPeriod.AFTERNOON;
-        return WeatherPeriod.EVENING;
+        return WeatherPeriod.at(LocalTime.now(clock.withZone(KOREA_ZONE)));
     }
 }

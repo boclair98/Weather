@@ -12,7 +12,7 @@ const names = [
     'migrateLegacyLocations', 'readFavoriteLocations', 'readSavedLocations',
     'rememberLocation', 'isSavedLocation', 'updateFavoriteButton', 'selectLocation',
     'searchLocations', 'useCurrentLocation', 'cancelLocationLookup',
-    'snapshotLocationKey', 'saveWeatherSnapshot', 'readWeatherSnapshot'
+    'localDateValue', 'snapshotProfile', 'snapshotLocationKey', 'saveWeatherSnapshot', 'readWeatherSnapshot'
 ];
 const functions = names.map(name => {
     const match = appSource.match(new RegExp(`    (?:async )?function ${name}\\([^]*?(?=\\r?\\n    (?:async )?function )`));
@@ -187,6 +187,24 @@ async function run() {
         h.ctx.saveWeatherSnapshot(second, 0, {forecastDate: '20261025', id: 'busan'});
         assert.equal(h.ctx.readWeatherSnapshot(second, 0).forecast.id, 'busan');
         assert.equal(h.ctx.readWeatherSnapshot(first, 0).forecast.id, 'seoul');
+    });
+    await check('snapshot matches the activity and temperature profile, including an unchanged tomorrow date after midnight', () => {
+        const h = harness({now:'2026-10-24T14:58:00Z'});
+        const activity = h.ctx.document.getElementById('activityType');
+        const sensitivity = h.ctx.document.getElementById('temperatureSensitivity');
+        activity.value = 'COMMUTE';
+        sensitivity.value = 'NONE';
+        h.ctx.saveWeatherSnapshot(first, 1, {forecastDate:'20261025'});
+        assert.ok(h.ctx.readWeatherSnapshot(first, 1));
+        activity.value = 'DAILY';
+        assert.equal(h.ctx.readWeatherSnapshot(first, 1), null);
+        activity.value = 'COMMUTE';
+        sensitivity.value = 'COLD';
+        assert.equal(h.ctx.readWeatherSnapshot(first, 1), null);
+        sensitivity.value = 'NONE';
+        assert.ok(h.ctx.readWeatherSnapshot(first, 1));
+        h.setNow('2026-10-24T15:02:00Z');
+        assert.equal(h.ctx.readWeatherSnapshot(first, 0), null);
     });
     await check('snapshot save/read expires after three hours including the exact valid boundary', () => {
         const h = harness({now: '2026-10-25T00:00:00Z'});

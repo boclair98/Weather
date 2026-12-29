@@ -89,12 +89,12 @@ class CurrentWeatherServiceTest {
                 new ExternalApiGuard(new SimpleMeterRegistry(), Runnable::run, Duration.ofSeconds(1)), TestProviderReads.direct());
         ReflectionTestUtils.setField(service, "apiKey", "test-key");
         ReflectionTestUtils.setField(service, "baseUrl", "https://weather.example.test");
-        ReflectionTestUtils.setField(service, "clock", java.time.Clock.fixed(java.time.Instant.parse("2026-12-26T15:39:00Z"), java.time.ZoneOffset.UTC));
+        ReflectionTestUtils.setField(service, "clock", java.time.Clock.fixed(java.time.Instant.parse("2026-12-26T15:09:00Z"), java.time.ZoneOffset.UTC));
         var first = service.getCurrentWeather(60, 127, "을지로3가역");
-        assertThat(first.fetchedAt()).isEqualTo("2026-12-27T00:39+09:00");
+        assertThat(first.fetchedAt()).isEqualTo("2026-12-27T00:09+09:00");
         assertThat(service.getCurrentWeather(60, 127, "을지로3가역")).isSameAs(first);
         assertThat(service.getCurrentWeather(60, 127, "종로3가역").locationName()).isEqualTo("종로3가역");
-        ReflectionTestUtils.setField(service, "clock", java.time.Clock.fixed(java.time.Instant.parse("2026-12-26T15:40:00Z"), java.time.ZoneOffset.UTC));
+        ReflectionTestUtils.setField(service, "clock", java.time.Clock.fixed(java.time.Instant.parse("2026-12-26T15:10:00Z"), java.time.ZoneOffset.UTC));
         assertThat(service.getCurrentWeather(60, 127, "을지로3가역")).isNotSameAs(first);
         org.mockito.Mockito.verify(client, org.mockito.Mockito.times(3))
                 .getForObject(org.mockito.ArgumentMatchers.any(URI.class), org.mockito.ArgumentMatchers.eq(String.class));
@@ -194,6 +194,67 @@ class CurrentWeatherServiceTest {
         @SuppressWarnings("unchecked")
         public <T> T getForObject(URI url, Class<T> responseType) {
             return (T) response;
+        }
+    }
+
+    @Test
+    void lateObservationUsesThePreviousHourWithoutCachingItUnderTheNewKey() {
+        RestTemplate client = mock(RestTemplate.class);
+        org.mockito.Mockito.when(client.getForObject(org.mockito.ArgumentMatchers.any(URI.class), org.mockito.ArgumentMatchers.eq(String.class)))
+                .thenReturn("{\"response\":{\"header\":{\"resultCode\":\"03\"}}}",
+                        observationResponse().replace("1400", "1300"), observationResponse());
+        var service = new WeatherService(client, mock(WeatherSafetyService.class),
+                new ExternalApiGuard(new SimpleMeterRegistry(), Runnable::run, Duration.ofSeconds(1)), TestProviderReads.direct());
+        ReflectionTestUtils.setField(service, "apiKey", "fixture");
+        ReflectionTestUtils.setField(service, "baseUrl", "https://weather.example.test");
+        ReflectionTestUtils.setField(service, "clock", java.time.Clock.fixed(java.time.Instant.parse("2026-08-13T05:10:00Z"), java.time.ZoneOffset.UTC));
+        var previous = service.getCurrentWeather(60,127,"서울");
+        assertThat(previous.fallback()).isTrue();
+        assertThat(previous.observedAt()).contains("T13:00");
+        var recovered = service.getCurrentWeather(60,127,"서울");
+        assertThat(recovered.fallback()).isFalse();
+        assertThat(recovered.observedAt()).contains("T14:00");
+    }
+
+    @Test
+    void anOlderSnapshotDoesNotSkipAnAvailableHourOrExpireItOnTheNextOutage() {
+        RestTemplate client = mock(RestTemplate.class);
+        org.mockito.Mockito.when(client.getForObject(org.mockito.ArgumentMatchers.any(URI.class), org.mockito.ArgumentMatchers.eq(String.class)))
+                .thenReturn(observationResponse().replace("1400", "1200"),
+                        "{\"response\":{\"header\":{\"resultCode\":\"03\"}}}",
+                        observationResponse().replace("1400", "1300"),
+                        "{\"response\":{\"header\":{\"resultCode\":\"22\"}}}", observationResponse());
+        var service = new WeatherService(client, mock(WeatherSafetyService.class),
+                new ExternalApiGuard(new SimpleMeterRegistry(), Runnable::run, Duration.ofSeconds(1)), TestProviderReads.direct());
+        ReflectionTestUtils.setField(service, "apiKey", "fixture");
+        ReflectionTestUtils.setField(service, "baseUrl", "https://weather.example.test");
+        ReflectionTestUtils.setField(service, "clock", java.time.Clock.fixed(java.time.Instant.parse("2026-08-13T04:05:00Z"), java.time.ZoneOffset.UTC));
+        assertThat(service.getCurrentWeather(60,127,"서울").observedAt()).contains("T12:00");
+        ReflectionTestUtils.setField(service, "clock", java.time.Clock.fixed(java.time.Instant.parse("2026-08-13T05:10:00Z"), java.time.ZoneOffset.UTC));
+        for (int i = 0; i < 2; i++) {
+            var previous = service.getCurrentWeather(60,127,"서울");
+            assertThat(previous.fallback()).isTrue();
+            assertThat(previous.observedAt()).contains("T13:00");
+        }
+        assertThat(service.getCurrentWeather(60,127,"서울").observedAt()).contains("T14:00");
+        org.mockito.Mockito.verify(client, org.mockito.Mockito.times(5))
+                .getForObject(org.mockito.ArgumentMatchers.any(URI.class), org.mockito.ArgumentMatchers.eq(String.class));
+    }
+
+    @Test
+    void preservesLightPrecipitationAndNeverUsesMeasurementSentinels() {
+        var service = service(observationResponse());
+        var kinds = List.of("소나기", "빗방울", "빗방울·눈날림", "눈날림");
+        for (int i = 0; i < kinds.size(); i++) {
+            JSONArray readings = new JSONArray().put(item("T1H", "3")).put(item("REH", "70"))
+                    .put(item("WSD", "2")).put(item("PTY", Integer.toString(i + 4))).put(item("RN1", "999"));
+            var current = service.parseCurrentWeather(response(readings), "서울");
+            assertThat(current.headline()).startsWith(kinds.get(i));
+            assertThat(current.oneHourPrecipitation()).isEqualTo("-");
+            assertThat(current.advice()).doesNotContain("자료가 없어요");
+            readings.getJSONObject(2).put("obsrValue", "900");
+            assertThatThrownBy(() -> service.parseCurrentWeather(response(readings), "서울"))
+                    .isInstanceOf(IllegalStateException.class);
         }
     }
 }

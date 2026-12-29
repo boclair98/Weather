@@ -599,8 +599,22 @@ html { scroll-padding-block: 16px calc(92px + env(safe-area-inset-bottom)); }
     #mainContent .warning-banner { gap: 0 12px; padding: 10px 12px 0; font-size: 13px; margin-top: 10px; }
     #mainContent .warning-banner > div { display: contents; }
     #mainContent .warning-banner > div > div { width: 100%; gap: 2px 8px; }
-    #mainContent .warning-banner[data-status="NONE"] { padding-top: 6px; justify-content: space-between; }
-    #mainContent .warning-banner[data-status="NONE"] strong { flex-basis: 100%; }
+    #mainContent .warning-banner[data-status="NONE"] { gap: 0 6px; justify-content: space-between; }
+    #mainContent .warning-banner[data-status="NONE"] strong { font-size: 14px; }
+    #mainContent.has-weather-location .weather-workspace { gap: 12px; }
+    body #mainContent.has-weather-location .weather-now-card { padding-block: 12px; }
+    #mainContent .warning-banner:not([data-status="NONE"]) { margin-top: 8px; padding-top: 8px; }
+    #mainContent .hourly-weather:not([hidden]) { display: flex; flex-direction: column; gap: 0; padding: 12px 14px 16px; }
+    #mainContent .hourly-weather .hourly-weather-header { display: contents; }
+    #mainContent .hourly-scroll { order: -1; }
+    #mainContent .hourly-rain-summary { margin: 4px 0 10px; align-self: flex-start; }
+    #mainContent .hourly-weather-header > div { order: -2; margin-bottom: 6px; display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; }
+    #mainContent .hourly-weather-header > div > span { margin: 0; font-size: 13px; }
+    #mainContent .hourly-item { padding-top: 2px; }
+    #mainContent .today-overview { margin-top: 8px; }
+    #mainContent .weather-needs { gap: 6px; padding-top: 8px; }
+    #mainContent .hourly-item :is(time,strong) { order: -1; }
+    #mainContent .hourly-item .weather-icon { margin-block: 6px 12px; }
     #mainContent .warning-banner b, #mainContent .warning-banner strong { font-size: 15px; }
     #mainContent .daily-range { margin: 8px 0 4px; font-size: 15px; }
     #mainContent .mobile-weather-nav { border: 1px solid var(--line); border-bottom: 0; border-radius: 16px 16px 0 0; background: var(--surface); box-shadow: 0 -3px 18px #1329410d; left: 0; right: 0; bottom: 0; max-width: 100%; padding: 6px 12px calc(6px + env(safe-area-inset-bottom)); }
@@ -635,7 +649,7 @@ html { scroll-padding-block: 16px calc(92px + env(safe-area-inset-bottom)); }
 }
 @media (max-width: 359px) {
     #mainContent { width: calc(100% - 24px); }
-    #mainContent.has-weather-location .weather-now-card { padding: 14px 12px; }
+    #mainContent.has-weather-location .weather-now-card { padding: 12px; }
     #mainContent .weather-now-location h1 { font-size: 20px; }
     #mainContent .weather-now-action { flex-shrink: 1; }
     #mainContent .weather-now-metrics { gap: 4px 10px; }
@@ -819,3 +833,17 @@ html { scroll-padding-block: 16px calc(92px + env(safe-area-inset-bottom)); }
         overflow: visible;
     }
 }
+
+/* Retain working sources, settings and saved places during partial outages. */
+#mainContent.missing-forecast :is(.today-overview,#hourlyWeather,.clothing-panel,.secondary-insights,#refreshWeather,#dataFreshness),
+#mainContent.missing-daily .secondary-insights:has(#goOutWindow[hidden]),
+#mainContent.missing-forecast #warningBanner[data-status="UNAVAILABLE"] .retry-source,
+#mainContent.missing-daily :is(.forecast-detail-grid,#stylePreview,.weather-score,.decision-explanation,.safety-board,.action-grid,#weatherDetail) { display: none; }
+#mainContent .forecast-recovery { margin-top: 16px; border-top: 1px solid var(--sky-line); padding: 16px 0 4px; }
+#mainContent .forecast-recovery h2 { margin: 0; font-size: 20px; line-height: 1.45; color: var(--text); }
+#mainContent .forecast-recovery p { margin: 6px 0 12px; color: var(--text-secondary); line-height: 1.55; font-size: 15px; }
+#mainContent .forecast-recovery div { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; }
+#mainContent .forecast-recovery :is(a,button) { display: inline-flex; align-items: center; width: auto; min-height: 44px; font-size: 15px; }
+#mainContent .forecast-recovery a { text-underline-offset: 3px; color: var(--blue-ink); }
+#mainContent .forecast-recovery button { border-radius: 10px; padding: 10px 18px; }
+#mainContent input[aria-invalid="true"] { border-color: var(--red); box-shadow: inset 0 0 0 1px var(--red); }

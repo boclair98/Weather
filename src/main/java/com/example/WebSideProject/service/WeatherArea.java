@@ -118,7 +118,10 @@ record WeatherArea(String province, String district, List<String> units) {
         // A trailing 제외 applies to the list, even when a part has a separate nested exclusion.
         boolean excludeList = body.endsWith("제외");
         Match result = Match.NO;
-        for (String part : WarningBulletins.areas(body.replaceFirst("제외$", "").replace('·', ','))) {
+        List<String> parts = WarningBulletins.areas(body.replaceFirst("제외$", "").replace('·', ','));
+        var terrain = WarningZones.terrain(this, parts);
+        if (terrain.orElse(Match.NO) == Match.YES) return excludeList ? Match.NO : Match.YES;
+        for (String part : parts) {
             Match match = matchPart(part);
             if (match == Match.YES) return excludeList ? Match.NO : Match.YES;
             if (match == Match.UNCERTAIN) result = match;
@@ -145,6 +148,8 @@ record WeatherArea(String province, String district, List<String> units) {
             if (omitted.endsWith("면") && hasTown()) return Match.YES;
             return Match.UNCERTAIN;
         }
+        var terrain = WarningZones.terrain(this, List.of(part));
+        if (terrain.isPresent()) return terrain.get();
         var division = WarningZones.match(this, part);
         if (division.isPresent()) return division.get();
         if (part.startsWith(city)) {

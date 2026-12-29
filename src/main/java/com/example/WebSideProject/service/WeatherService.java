@@ -77,6 +77,7 @@ public class WeatherService {
     private final ExternalApiGuard externalApiGuard;
     private final ProviderReads reads;
     private Clock clock = Clock.systemUTC();
+    private final ConcurrentRead<String, ForecastPayload> issueReads = new ConcurrentRead<>();
     private final Cache<String, ForecastPayload> issues = Caffeine.newBuilder()
             .maximumSize(256).expireAfterWrite(Duration.ofMinutes(10)).build();
     // A later issue may omit one or both daily extremes. Store those fields separately
@@ -94,35 +95,53 @@ public class WeatherService {
             .expireAfterWrite(FALLBACK_MAX_AGE)
             .build();
 
+    private final ConcurrentRead<String, CurrentWeatherDto> observationReads = new ConcurrentRead<>();
     private final Cache<String, CurrentWeatherDto> observations = Caffeine.newBuilder()
             .maximumSize(4096).expireAfterWrite(Duration.ofMinutes(10)).build();
 
     public CurrentWeatherDto getCurrentWeather(int nx, int ny, String locationName) {
         validateGrid(nx, ny);
         LocalDateTime now = koreanNow();
-        LocalDateTime availableObservation = now.getMinute() >= 40
-                ? now.withMinute(0).withSecond(0).withNano(0)
-                : now.minusHours(1).withMinute(0).withSecond(0).withNano(0);
+        LocalDateTime availableObservation = now.minusMinutes(10).truncatedTo(java.time.temporal.ChronoUnit.HOURS);
         String snapshotKey = "current:" + nx + ":" + ny + ":" + (locationName == null ? "" : locationName);
         try {
-            CurrentWeatherDto observation = observations.get(snapshotKey + ":" + availableObservation, key -> requestCurrentWeather(
-                    nx, ny, locationName,
-                    availableObservation.format(DateTimeFormatter.BASIC_ISO_DATE),
-                    availableObservation.format(DateTimeFormatter.ofPattern("HHmm"))
-            ));
-            if (latestObservationSnapshots.getIfPresent(snapshotKey) != observation) {
-                latestObservationSnapshots.put(snapshotKey, observation);
-            }
-            return observation;
+            return rememberObservation(snapshotKey, observationAt(snapshotKey, nx, ny, locationName, availableObservation));
         } catch (RuntimeException e) {
             CurrentWeatherDto snapshot = latestObservationSnapshots.getIfPresent(snapshotKey);
-            if (snapshot != null) {
+            // A published issue can reach the portal late. Only an explicit
+            // no-data response warrants another query, never an outage or quota error.
+            LocalDateTime previousHour = availableObservation.minusHours(1);
+            if ((e instanceof AwaitingObservation || e.getCause() instanceof AwaitingObservation)
+                    && (snapshot == null || java.time.OffsetDateTime.parse(snapshot.observedAt()).toLocalDateTime().isBefore(previousHour))) {
+                try {
+                    snapshot = rememberObservation(snapshotKey, observationAt(snapshotKey, nx, ny, locationName, previousHour));
+                } catch (RuntimeException previousUnavailable) {
+                    log.warn("직전 정시 실황을 확인하지 못했습니다.");
+                }
+            }
+            if (snapshot != null && !java.time.OffsetDateTime.parse(snapshot.fetchedAt()).toInstant()
+                    .isBefore(clock.instant().minus(FALLBACK_MAX_AGE))) {
                 log.warn("기상청 실황 장애로 마지막 정상 실황 사용: nx={}, ny={}", nx, ny);
                 return snapshot.asFallback();
             }
             log.warn("기상청 초단기실황을 확인하지 못했습니다.");
             throw new IllegalStateException("현재 관측을 가져오지 못했습니다. 시간별 예보는 계속 확인할 수 있습니다.", e);
         }
+    }
+
+    private CurrentWeatherDto rememberObservation(String key, CurrentWeatherDto observation) {
+        return latestObservationSnapshots.asMap().compute(key, (ignored, previous) -> previous != null
+                && previous.observedAt().compareTo(observation.observedAt()) > 0 ? previous : observation);
+    }
+
+    private CurrentWeatherDto observationAt(String key, int nx, int ny, String location, LocalDateTime at) {
+        String issue = key + ":" + at;
+        return observationReads.share(issue, () -> observations.get(issue, ignored -> requestCurrentWeather(
+                nx, ny, location, at.format(DateTimeFormatter.BASIC_ISO_DATE), at.format(DateTimeFormatter.ofPattern("HHmm")))));
+    }
+
+    private static final class AwaitingObservation extends IllegalStateException {
+        AwaitingObservation() { super("이번 정시 관측이 아직 제공되지 않았습니다."); }
     }
 
     private CurrentWeatherDto requestCurrentWeather(
@@ -152,7 +171,7 @@ public class WeatherService {
     private record ObservationKey(int nx, int ny, String date, String time) {}
 
     private CurrentWeatherDto parseCurrentWeather(String response, String locationName, ObservationKey expected) {
-        JSONArray items = validateForecastResponse(response);
+        JSONArray items = validateForecastResponse(response, true);
         Map<String, Map<String, String>> groups = new HashMap<>();
         for (int i = 0; i < items.length(); i++) {
             JSONObject item = items.getJSONObject(i);
@@ -172,14 +191,14 @@ public class WeatherService {
         double temperature = requireDouble(values.get("T1H"), "기온");
         int humidity = requireInt(values.get("REH"), "습도");
         double windSpeed = requireDouble(values.get("WSD"), "풍속");
-        if (temperature < -100 || temperature > 100 || humidity < 0 || humidity > 100 || windSpeed < 0) {
+        if (temperature < -100 || temperature > 100 || humidity < 0 || humidity > 100 || windSpeed < 0 || windSpeed >= 900) {
             throw new IllegalStateException("기상청 실황 관측값이 유효 범위를 벗어났습니다.");
         }
         return CurrentWeatherDto.of(
                 locationName,
                 observedAt,
                 temperature, humidity, windSpeed,
-                normalizeNonNegativeMeasurement(values.get("RN1")),
+                rainAmount(values.get("RN1")),
                 currentPrecipitationLabel(values.getOrDefault("PTY", "")), clock
         );
     }
@@ -194,12 +213,21 @@ public class WeatherService {
         }
     }
 
+    private String rainAmount(String value) {
+        String amount = normalizeNonNegativeMeasurement(value);
+        return "-".equals(amount) || Double.parseDouble(amount) >= 900 ? "-" : amount;
+    }
+
     private String currentPrecipitationLabel(String value) {
         return switch (value) {
             case "0" -> "없음";
-            case "1", "5" -> "비";
-            case "2", "6" -> "비 또는 눈";
-            case "3", "7" -> "눈";
+            case "1" -> "비";
+            case "2" -> "비 또는 눈";
+            case "3" -> "눈";
+            case "4" -> "소나기";
+            case "5" -> "빗방울";
+            case "6" -> "빗방울·눈날림";
+            case "7" -> "눈날림";
             default -> "정보 없음";
         };
     }
@@ -284,7 +312,7 @@ public class WeatherService {
         List<WeatherDto> upcoming = new ArrayList<>();
         ForecastPayload payload;
         try {
-            payload = requestForecast(nx, ny, base.date(), base.time(), null);
+            payload = requestForecast(nx, ny, base.date(), base.time(), date.format(DateTimeFormatter.BASIC_ISO_DATE));
         } catch (IllegalStateException unavailable) {
             // A forecast outage must not discard a confirmed KMA warning or an air reading.
             payload = null;
@@ -322,25 +350,24 @@ public class WeatherService {
         if (dayOffset < 0 || dayOffset > 2) throw new IllegalArgumentException("오늘부터 모레까지 선택해주세요.");
         LocalDateTime now = koreanNow();
         ForecastBase base = getForecastBase(now);
-        ForecastPayload payload = requestForecast(nx, ny, base.date(), base.time(), null);
         LocalDateTime earliest = now.withSecond(0).withNano(0);
         if (period != null && now.getHour() < period.getTargetHour()) {
             earliest = now.toLocalDate().atTime(period.getTargetHour(), 0);
         }
-        // Only today's letter may roll over. An explicit future selection stays on that date.
-        int last = dayOffset == 0 ? 1 : dayOffset;
-        for (int day = dayOffset; day <= last; day++) {
-            LocalDate date = now.toLocalDate().plusDays(day);
-            for (HourlyForecast point : parseHourlyForecasts(payload, date)) {
-                if (point.time().isBefore(earliest)) continue;
-                var range = displayRange(nx, ny, payload, date, now);
-                WeatherDto raw = pointWeather(point, payload, range.join(), "시간별");
-                if (!raw.hasTemperatureData() && !raw.hasPrecipitationData()) continue;
-                var air = readAir(name);
-                WeatherDto forecast = context(raw, weatherSafetyService.getSafetyInsight(name, day),
-                        air.join(), point.time(), point.time().plusHours(1));
-                return new MailForecast(forecast, payload, date, Clock.fixed(now.atZone(KOREA_ZONE).toInstant(), KOREA_ZONE));
-            }
+        // Once today's last whole hour has passed, a new letter starts tomorrow.
+        // Missing measurements before then must never silently change the day.
+        int day = dayOffset == 0 && earliest.toLocalTime().isAfter(java.time.LocalTime.of(23, 0)) ? 1 : dayOffset;
+        LocalDate date = now.toLocalDate().plusDays(day);
+        ForecastPayload payload = requestForecast(nx, ny, base.date(), base.time(), date.format(DateTimeFormatter.BASIC_ISO_DATE));
+        for (HourlyForecast point : parseHourlyForecasts(payload, date)) {
+            if (point.time().isBefore(earliest)) continue;
+            var range = displayRange(nx, ny, payload, date, now);
+            WeatherDto raw = pointWeather(point, payload, range.join(), "시간별");
+            if (!raw.hasTemperatureData() && !raw.hasPrecipitationData()) continue;
+            var air = readAir(name);
+            WeatherDto forecast = context(raw, weatherSafetyService.getSafetyInsight(name, day),
+                    air.join(), point.time(), point.time().plusHours(1));
+            return new MailForecast(forecast, payload, date, Clock.fixed(now.atZone(KOREA_ZONE).toInstant(), KOREA_ZONE));
         }
         throw new IllegalStateException("선택한 날의 남은 예보가 없어요. 다른 날짜를 선택해주세요.");
     }
@@ -651,35 +678,41 @@ public class WeatherService {
         );
 
         String snapshotKey = nx + ":" + ny;
+        String fallbackKey = targetDate == null ? snapshotKey : snapshotKey + ":" + targetDate;
         String issueKey = snapshotKey + ":" + baseDate + baseTime + ":" + koreanNow().toLocalDate();
         try {
-            ForecastPayload payload = issues.get(issueKey, key -> externalApiGuard.execute("kma-forecast", () -> {
-                String response = restTemplate.getForObject(uri, String.class);
-                return readForecast(validateForecastResponse(response), nx, ny, baseDate, baseTime);
-            }));
+            ForecastPayload payload = issueReads.share(issueKey, () ->
+                    issues.get(issueKey, key -> externalApiGuard.execute("kma-forecast", () -> {
+                        String response = restTemplate.getForObject(uri, String.class);
+                        return readForecast(validateForecastResponse(response), nx, ny, baseDate, baseTime);
+                    })));
             if ("0200".equals(baseTime) && payload.ranges().containsKey(baseDate)) {
                 morningRanges.put(snapshotKey + ":" + baseDate, new PublishedRange(payload.ranges().get(baseDate),
                         payload.forecastIssuedAt(), payload.fetchedAt().toString()));
             }
             if (!containsForecastDate(payload, targetDate)) {
-                issues.invalidate(issueKey);
+                issues.asMap().remove(issueKey, payload);
                 throw new IllegalStateException("요청한 날짜의 예보가 없습니다.");
             }
-            if (!payload.usable()) {
-                issues.invalidate(issueKey);
-                if (targetDate == null || latestForecastSnapshots.getIfPresent(snapshotKey) != null) {
+            // A valid tomorrow must not replace today's last known forecast with
+            // an entire day of missing readings. Never splice two issues together.
+            if (!payload.usable(targetDate)) {
+                issues.asMap().remove(issueKey, payload);
+                if (targetDate == null || latestForecastSnapshots.getIfPresent(fallbackKey) != null) {
                     throw new IllegalStateException("사용할 수 있는 시간별 예보가 없습니다.");
                 }
-                // Return explicitly missing readings for this one date only. Never cache them as a success.
                 return payload;
             }
             if (!java.time.OffsetDateTime.parse(payload.forecastIssuedAt()).toInstant().isBefore(
                     clock.instant().minus(Duration.ofHours(4)))) {
-                latestForecastSnapshots.put(snapshotKey, payload);
+                rememberSnapshot(snapshotKey, payload);
+                for (String day : payload.hours().keySet()) {
+                    if (payload.usable(day)) rememberSnapshot(snapshotKey + ":" + day, payload);
+                }
             }
             return payload;
         } catch (RuntimeException e) {
-            ForecastPayload snapshot = latestForecastSnapshots.getIfPresent(snapshotKey);
+            ForecastPayload snapshot = latestForecastSnapshots.getIfPresent(fallbackKey);
             if (snapshot != null
                     && Duration.between(snapshot.fetchedAt(), clock.instant()).compareTo(FALLBACK_MAX_AGE) <= 0
                     && containsForecastDate(snapshot, targetDate)) {
@@ -698,12 +731,17 @@ public class WeatherService {
     }
 
     private JSONArray validateForecastResponse(String response) {
+        return validateForecastResponse(response, false);
+    }
+
+    private JSONArray validateForecastResponse(String response, boolean observation) {
         if (response == null || response.isBlank()) {
             throw new IllegalStateException("기상청이 빈 응답을 반환했습니다.");
         }
         try {
             JSONObject responseNode = new JSONObject(response).getJSONObject("response");
             String resultCode = responseNode.getJSONObject("header").optString("resultCode", "00");
+            if (observation && "03".equals(resultCode)) throw new AwaitingObservation();
             if (!"00".equals(resultCode)) {
                 String resultMessage = responseNode.getJSONObject("header")
                         .optString("resultMsg", "원천 API 오류");
@@ -717,6 +755,14 @@ public class WeatherService {
         } catch (Exception e) {
             throw new IllegalStateException("기상청 응답 형식이 계약과 다릅니다.", e);
         }
+    }
+
+    private void rememberSnapshot(String key, ForecastPayload payload) {
+        latestForecastSnapshots.asMap().compute(key, (ignored, previous) -> {
+            if (previous == null) return payload;
+            int issue = previous.forecastIssuedAt().compareTo(payload.forecastIssuedAt());
+            return issue > 0 || (issue == 0 && previous.fetchedAt().isAfter(payload.fetchedAt())) ? previous : payload;
+        });
     }
 
     private boolean containsForecastDate(ForecastPayload payload, String targetDate) {
@@ -1032,7 +1078,6 @@ public class WeatherService {
                         field, item.optString("fcstValue"));
             }
         }
-        boolean usable = false;
         Map<String,List<HourlyForecast>> days = new HashMap<>();
         for (var entry : valuesByTime.entrySet()) {
             String key = entry.getKey();
@@ -1047,14 +1092,13 @@ public class WeatherService {
             String sky = forecastCode(values.get("SKY"), Set.of("1", "3", "4"));
             int available = (int) java.util.stream.Stream.of(temperature, pop, pty, humidity, wind, sky)
                     .filter(Objects::nonNull).count();
-            usable |= available > 0;
             days.computeIfAbsent(key.substring(0,8), ignored -> new ArrayList<>())
                     .add(new HourlyForecast(at, pop, pty, temperature, humidity, wind, sky, available));
         }
         if (days.isEmpty()) throw new IllegalStateException("유효 시각이 있는 예보가 없습니다.");
         ranges.replaceAll((date, range) -> Map.copyOf(range));
         days.replaceAll((date, hours) -> List.copyOf(hours));
-        return new ForecastPayload(Map.copyOf(days), Map.copyOf(ranges), issuedAt, clock.instant(), false, usable);
+        return new ForecastPayload(Map.copyOf(days), Map.copyOf(ranges), issuedAt, clock.instant(), false);
     }
 
     private boolean hasPrecipitationRisk(HourlyForecast forecast) {
@@ -1221,7 +1265,7 @@ public class WeatherService {
     private Double parseForecastWind(String value) {
         try {
             double parsed = Double.parseDouble(value);
-            return Double.isFinite(parsed) && parsed >= 0 ? parsed : null;
+            return Double.isFinite(parsed) && parsed >= 0 && parsed < 900 ? parsed : null;
         } catch (Exception ignored) {
             return null;
         }
@@ -1253,11 +1297,15 @@ public class WeatherService {
             Map<String,Map<String,String>> ranges,
             String forecastIssuedAt,
             Instant fetchedAt,
-            boolean fallback,
-            boolean usable
+            boolean fallback
     ) {
+        boolean usable(String day) {
+            if (day == null) return hours.keySet().stream().anyMatch(this::usable);
+            return hours.getOrDefault(day, List.of()).stream().anyMatch(hour -> hour.sourceFieldCount() > 0);
+        }
+
         private ForecastPayload asFallback() {
-            return new ForecastPayload(hours, ranges, forecastIssuedAt, fetchedAt, true, usable);
+            return new ForecastPayload(hours, ranges, forecastIssuedAt, fetchedAt, true);
         }
     }
 

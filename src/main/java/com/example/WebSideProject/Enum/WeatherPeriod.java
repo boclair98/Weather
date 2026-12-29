@@ -33,6 +33,10 @@ public enum WeatherPeriod {
         return Integer.parseInt(targetTime.substring(0, 2));
     }
 
+    public static WeatherPeriod at(LocalTime time) {
+        return time.getHour() < 11 ? MORNING : time.getHour() < 17 ? AFTERNOON : EVENING;
+    }
+
     public static WeatherPeriod fromLabel(String label) {
         for (WeatherPeriod period : values()) {
             if (period.label.equals(label)) {

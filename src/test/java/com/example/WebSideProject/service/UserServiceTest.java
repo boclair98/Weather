@@ -268,4 +268,43 @@ class UserServiceTest {
         request.setPrivacyConsent(true);
         return request;
     }
+
+    @Test
+    void onlyAnActualChangeOfDeliveryAreaResetsTheAlertHistory() {
+        User user = User.builder().locationName("서울 종로구").nx(60).ny(127).build();
+        user.markSmartAlertSent("rain");
+        user.updateLocation("서울 종로구", null, null, 60, 127);
+        assertThat(user.hasReceivedSmartAlert("rain")).isTrue();
+        user.updateLocation("서울 중구", null, null, 60, 127);
+        assertThat(user.hasReceivedSmartAlert("rain")).isFalse();
+        assertThat(user.getLastSmartAlertAt()).isNull();
+        user.markSmartAlertSent("wind");
+        user.updateLocation("서울 중구", null, null, 60, 126);
+        assertThat(user.hasReceivedSmartAlert("wind")).isFalse();
+    }
+
+    @Test
+    void rejectsMissingAndDuplicateActiveSlotsBeforeVerifyingOrWriting() {
+        var repo = mock(UserRepository.class);
+        var service = new UserService(repo, mock(ApplicationEventPublisher.class));
+        var request = request("duplicate@example.test");
+        request.setEveningEnabled(true);
+        request.setEveningTime(request.getMorningTime());
+        assertThatThrownBy(() -> service.registerAll(request,"owner")).hasMessageContaining("다른 수신 시각");
+        request.setEveningTime(null);
+        assertThatThrownBy(() -> service.registerAll(request,"owner")).hasMessageContaining("입력");
+        org.mockito.Mockito.verifyNoInteractions(repo);
+        var existing = User.builder().email("duplicate@example.test").ownerId("owner")
+                .morningEnabled(true).morningTime(LocalTime.of(8,0)).build();
+        when(repo.findOwnedForManagement(eq("owner"),any())).thenReturn(List.of(existing));
+        var update = new UserDto.UpdateNotificationRequest();
+        update.setMorningEnabled(true);
+        update.setAfternoonEnabled(true);
+        update.setMorningTime(update.getAfternoonTime());
+        assertThatThrownBy(() -> service.updateNotificationTimes(update,"owner")).hasMessageContaining("다른 수신 시각");
+        assertThat(existing.getMorningTime()).isEqualTo(LocalTime.of(8,0));
+        update.setAfternoonEnabled(false);
+        service.updateNotificationTimes(update,"owner");
+        assertThat(existing.getMorningTime()).isEqualTo(update.getMorningTime());
+    }
 }

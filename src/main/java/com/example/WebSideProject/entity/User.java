@@ -322,7 +322,12 @@ public class User {
             int ny
     ) {
         this.deliveryChangedAt = koreanNow();
-        this.locationName = locationName == null || locationName.isBlank() ? this.locationName : locationName;
+        String nextName = locationName == null || locationName.isBlank() ? this.locationName : locationName;
+        if (nx != this.nx || ny != this.ny || !java.util.Objects.equals(this.locationName, nextName)) {
+            this.lastSmartAlertFingerprint = null;
+            this.lastSmartAlertAt = null;
+        }
+        this.locationName = nextName;
         this.latitude = latitude;
         this.longitude = longitude;
         this.nx = nx;

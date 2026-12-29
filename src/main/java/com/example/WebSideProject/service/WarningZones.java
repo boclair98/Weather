@@ -8,7 +8,7 @@ import static com.example.WebSideProject.service.WeatherArea.Match;
 import static com.example.WebSideProject.service.WeatherArea.Match.*;
 
 /**
- * Districts and subdistricts in the KMA land warning table (checked 2026-12-27).
+ * Districts and subdistricts in the KMA land warning table (checked 2026-12-30).
  * https://www.weather.go.kr/w/forecast/guide/wrn-area.do
  * A suffix (e.g. 남부) is meaningful only under its province and parent city.
  * Absence of the required 읍/면/동 must not silently turn a warning into NONE.
@@ -75,6 +75,39 @@ final class WarningZones {
             new Division("충남", "홍성군", Map.of(
                     "홍성동부", "홍성읍 광천읍 홍북읍 금마면 홍동면 장곡면", "홍성서부", "은하면 결성면 서부면 갈산면 구항면"))
     );
+
+    // KMA lists the mountain 읍/면/동 individually. The rest of the same
+    // district is the lowland. Do not infer a side from a POI or road name.
+    private static final Map<String, String> MOUNTAINS = Map.ofEntries(
+            Map.entry("강원 동해시", "삼화동 신흥동 비천동 이로동 달방동 이기동"),
+            Map.entry("강원 삼척시", "도계읍 미로면 하장면 노곡면 가곡면 신기면"),
+            Map.entry("강원 속초시", "대포동 노학동 도문동 설악동"),
+            Map.entry("강원 고성군", "간성읍 수동면"),
+            Map.entry("강원 양양군", "강현면 서면 현북면"),
+            Map.entry("강원 평창군", "진부면 대관령면"),
+            Map.entry("강원 강릉시", "연곡면 성산면 왕산면"),
+            Map.entry("강원 정선군", "여량면 임계면 북평면 화암면 사북읍 고한읍"),
+            Map.entry("강원 홍천군", "내면"),
+            Map.entry("강원 양구군", "해안면"),
+            Map.entry("강원 인제군", "서화면 북면 기린면 상남면"),
+            Map.entry("경북 영양군", "수비면 일월면"),
+            Map.entry("경북 봉화군", "석포면 소천면 재산면"),
+            Map.entry("경북 울진군", "금강송면"));
+
+    static Optional<Match> terrain(WeatherArea location, List<String> parts) {
+        String mountains = MOUNTAINS.get(location.label());
+        if (mountains == null) return Optional.empty();
+        String district = location.district();
+        String shortName = district.substring(0, district.length() - 1);
+        boolean high = parts.contains(shortName + "산지") || parts.contains(district + "산지");
+        boolean low = parts.contains(shortName + "평지") || parts.contains(district + "평지");
+        if (!high && !low) return Optional.empty();
+        if (high && low) return Optional.of(YES);
+        String town = location.units().size() > 1 ? location.units().get(1) : "";
+        if (!town.matches("[가-힣0-9]+[읍면동]")) return Optional.of(UNCERTAIN);
+        boolean mountain = List.of(mountains.split(" ")).contains(town);
+        return Optional.of(mountain == high ? YES : NO);
+    }
 
     static Optional<Match> match(WeatherArea location, String part) {
         String province = location.province();

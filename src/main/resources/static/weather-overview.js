@@ -69,7 +69,10 @@
             const noAlerts = banner.dataset.status === "NONE" && !list.length;
             const meta = document.createElement("details");
             const summary = document.createElement("summary");
-            summary.textContent = noAlerts ? time + " 기준" : list.length ? "특보 구역·시각" : "기준 시각";
+            const reference = new Date(report.referenceAt);
+            const sameDate = Number.isFinite(reference.getTime()) &&
+                Math.floor((reference.getTime() + 9 * 3600000) / 86400000) === Math.floor((Date.now() + 9 * 3600000) / 86400000);
+            summary.textContent = noAlerts ? (sameDate ? time.slice(-5) : time) + " 기준" : list.length ? "특보 구역·시각" : "기준 시각";
             meta.append(summary);
             for (const alert of list) {
                 const zone = document.createElement("div");
@@ -107,7 +110,7 @@
         const coverage = rainCoverage(hours, startHour);
         const outlook = daily?.outlook || [];
         const wet = wetHour(hours);
-        const currentWet = current && !current.fallback && /눈|비/.test(current.precipitationType);
+        const currentWet = current && !current.fallback && /눈|비|빗방울|소나기/.test(current.precipitationType);
         const jump = get("nextPrecipitation");
         const prefix = ["오늘", "내일", "모레"][dayOffset] + " " + date.slice(5).replace("-", "/");
         set("changeLabel", prefix + " · 비·눈 예보" + (hourlyFallback ? " · 이전 자료" : ""));

@@ -35,6 +35,7 @@
 
             <tr><td class="letter-pad" style="padding:28px 32px 24px;">
                 <div th:text="${locationName}" style="color:#526577;font-size:15px;line-height:24px;font-weight:600;word-break:keep-all;overflow-wrap:anywhere;">선택 지역</div>
+                <p th:if="${alertSummary != null}" th:text="${alertSummary}" style="margin:12px 0;color:#963121;font-size:16px;font-weight:700;line-height:24px;word-break:keep-all;overflow-wrap:anywhere;">위험 알림</p>
                 <h1 class="letter-title" th:text="${briefing.headline}" style="margin:12px 0 18px;color:#172330;font-size:28px;line-height:40px;letter-spacing:-1px;font-weight:750;word-break:keep-all;overflow-wrap:anywhere;">선택한 날의 예보를 전해드려요.</h1>
                 <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="width:100%;border-collapse:collapse;">
                     <tr>
@@ -115,7 +116,7 @@
                 <div th:if="${unsubscribeUrl == null}" style="padding-top:16px;color:#526577;font-size:14px;">관리자가 요청한 테스트 메일입니다.</div>
                 <th:block th:if="${unsubscribeUrl != null}">
                 <div style="padding-top:16px;color:#526577;font-size:12px;line-height:21px;word-break:keep-all;overflow-wrap:anywhere;"><span th:text="${email}">수신 이메일</span>로 신청한 날씨 편지예요.</div>
-                <a th:href="${dashboardUrl}" href="https://weather.coders.kr" style="display:inline-block;padding:12px 16px 12px 0;color:#2878a4;font-size:13px;line-height:21px;text-decoration:underline;">알림 설정 관리</a>
+                <a th:href="${manageUrl ?: dashboardUrl}" href="https://weather.coders.kr" style="display:inline-block;padding:12px 16px 12px 0;color:#2878a4;font-size:13px;line-height:21px;text-decoration:underline;">알림 설정 관리</a>
                 <a th:href="${unsubscribeUrl}" style="display:inline-block;padding:12px 0;color:#526577;font-size:13px;line-height:21px;text-decoration:underline;">날씨 알림 그만 받기</a>
                 </th:block>
             </td></tr>

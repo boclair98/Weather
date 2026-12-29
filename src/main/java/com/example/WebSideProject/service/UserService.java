@@ -62,9 +62,8 @@ public class UserService {
     @Transactional
     public List<UserDto.Response> registerAll(UserDto.RegisterRequest request, String codersUserId) {
         requireCodersIdentity(codersUserId);
-        if (!request.isMorningEnabled() && !request.isAfternoonEnabled() && !request.isEveningEnabled()) {
-            throw new IllegalArgumentException("정기 메일을 받을 시간을 하나 이상 선택해주세요.");
-        }
+        validateTimes(request.isMorningEnabled(), request.getMorningTime(),
+                request.isAfternoonEnabled(), request.getAfternoonTime(), request.isEveningEnabled(), request.getEveningTime());
         if (codersIdentityRequired || emailVerificationRequired) {
             if (emailVerificationService == null) {
                 throw new IllegalStateException("이메일 인증 기능이 준비되지 않았습니다.");
@@ -331,12 +330,28 @@ public class UserService {
                 .map(user -> toResponse(user, "내 구독 정보를 불러왔습니다."));
     }
 
+    // Validate intentional edits only. Pre-existing subscriptions keep their settings.
+    private static void validateTimes(boolean morning, LocalTime am, boolean afternoon, LocalTime noon,
+                                      boolean evening, LocalTime pm) {
+        var enabled = new java.util.ArrayList<LocalTime>(3);
+        if (morning) enabled.add(am);
+        if (afternoon) enabled.add(noon);
+        if (evening) enabled.add(pm);
+        if (enabled.isEmpty()) throw new IllegalArgumentException("정기 메일을 받을 시간을 하나 이상 선택해주세요.");
+        if (enabled.contains(null)) throw new IllegalArgumentException("선택한 정기 메일의 수신 시각을 입력해주세요.");
+        if (enabled.stream().map(time -> time.withSecond(0).withNano(0)).distinct().count() != enabled.size()) {
+            throw new IllegalArgumentException("정기 메일마다 다른 수신 시각을 선택해주세요.");
+        }
+    }
+
     @Transactional
     public UserDto.Response updateNotificationTimes(
             UserDto.UpdateNotificationRequest request,
             String codersUserId
     ) {
         User user = findCurrentUser(codersUserId);
+        validateTimes(request.isMorningEnabled(), request.getMorningTime(),
+                request.isAfternoonEnabled(), request.getAfternoonTime(), request.isEveningEnabled(), request.getEveningTime());
         user.updateNotificationTimes(
                 request.isMorningEnabled(),
                 request.isAfternoonEnabled(),

@@ -317,4 +317,25 @@ class WarningBulletinsTest {
         return WarningBulletins.parse(new JSONObject().put("response", response).toString(),
                 WeatherArea.from(location), at, "2026-12-26T15:30:00Z");
     }
+
+    @Test
+    void terrainZonesRespectTheAddressAndDoNotAssumeOneTimeForSeparateNotices() {
+        var warning = row("202612261100", "202612262100",
+                "o 한파주의보 : 강원도(평창산지, 홍천산지, 양구평지, 양구산지, 인제평지, 인제산지)\n"
+                + "o 건조주의보 : 강원도(동해평지, 동해산지, 강릉평지), 경상북도(울진평지)")
+                .put("t1", "건조주의보 발표").put("t2", "강원도(동해산지)").put("t3", "202612262100");
+        for (String location : List.of("강원특별자치도 평창군 대관령면", "강원 홍천군 내면", "강원 양구군",
+                "강원 인제군", "강원 강릉시 교동", "경북 울진군 울진읍", "강원 동해시")) {
+            assertThat(report(location, warning).status()).as(location).isEqualTo("ACTIVE");
+        }
+        assertThat(report("강원 동해시", warning).alerts().get(0).effectiveAt()).isNull();
+        for (String location : List.of("강원 평창군 평창읍", "강원 홍천군 남면", "강원 강릉시 연곡면",
+                "경북 울진군 금강송면", "대관령면 · 강원 평창군 평창읍")) {
+            assertThat(report(location, warning).status()).as(location).isEqualTo("NONE");
+        }
+        for (String location : List.of("강원 평창군", "강원 홍천군 중앙로 1", "강원 강릉시", "경북 울진군")) {
+            assertThat(report(location, warning).status()).as(location).isEqualTo("CHECK_AREA");
+        }
+        assertThat(WeatherArea.from("강원 평창군 진부면").matches("강원도(평창군산지)")).isEqualTo(WeatherArea.Match.YES);
+    }
 }

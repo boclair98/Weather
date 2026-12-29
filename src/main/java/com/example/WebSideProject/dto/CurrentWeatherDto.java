@@ -38,8 +38,7 @@ public record CurrentWeatherDto(
             String oneHourPrecipitation, String precipitationType, Clock clock
     ) {
         int apparentTemperature = calculateApparentTemperature(temperature, humidity, windSpeed);
-        boolean precipitation = "비".equals(precipitationType) || "눈".equals(precipitationType)
-                || "비 또는 눈".equals(precipitationType);
+        boolean precipitation = wet(precipitationType);
         String headline = precipitation ? precipitationType + " 관측 중"
                 : "없음".equals(precipitationType) ? "강수 현상 없음" : "강수 관측 정보 없음";
         String advice = buildAdvice(apparentTemperature, humidity, windSpeed, precipitationType);
@@ -77,13 +76,20 @@ public record CurrentWeatherDto(
         return (int) Math.round(apparent);
     }
 
+    private static boolean wet(String kind) {
+        return kind != null && switch (kind) {
+            case "비", "눈", "비 또는 눈", "소나기", "빗방울", "빗방울·눈날림", "눈날림" -> true;
+            default -> false;
+        };
+    }
+
     private static String buildAdvice(
             int apparentTemperature,
             int humidity,
             double windSpeed,
             String precipitationType
     ) {
-        if ("비".equals(precipitationType) || "눈".equals(precipitationType) || "비 또는 눈".equals(precipitationType)) {
+        if (wet(precipitationType)) {
             if (windSpeed >= 8.0) {
                 return "바람이 강하고 강수가 관측됐어요. 방수 겉옷을 입고 미끄러운 길에 주의하세요.";
             }

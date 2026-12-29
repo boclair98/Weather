@@ -43,6 +43,7 @@ function harness() {
         WeatherWorkspace: require('../src/main/resources/static/weather-workspace.js'),
         localDateValue: offset => require('../src/main/resources/static/weather-workspace.js').koreaDate(offset),
         firstExpectedHour: () => 0, updateOverview(){}, updateScheduleNote(){}, loadWarnings(){}, invalidateRoute(){},
+        recovery:element(),updateRecovery(){}, localPlaceName: location => location.locationName,
         routeOrigin:element(),previewPeriod: "MORNING",
         invalidateDecision(){ctx.weatherDecisionData=null;ctx.addDecisionCalendar.disabled=true;},
         selectedLocation: null, forecastDayOffset: 0, weatherLoadVersion: 0,

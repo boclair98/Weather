@@ -33,12 +33,31 @@ async function exercise(browser) {
     const visible = id => page.locator('#'+id).isVisible();
     let loggedIn = false;
     let account = user;
+    let dropReceipt = process.argv.includes('--lost-reply');
+    let failRead = false;
+    let holdUpdate;
     const statuses = [];
-    await context.route('**/*',route=>{
+    await context.route('**/*',async route=>{
         const request = route.request();
         if (new URL(request.url()).origin !== site) return route.abort();
         if (!loggedIn) return route.continue();
-        return route.continue({headers:{...request.headers(),'x-coders-user':account}});
+        const headers = {...request.headers(),'x-coders-user':account};
+        const pathname = new URL(request.url()).pathname;
+        if (failRead && pathname === '/api/users/me') {
+            return route.fulfill({status:503,json:{message:'조회 지연'}});
+        }
+        if (dropReceipt && pathname.endsWith('/email-verification/request')) {
+            dropReceipt = false;
+            const response = await route.fetch({headers});
+            assert.equal(response.status(),202);
+            return route.abort('failed');
+        }
+        if (holdUpdate && pathname.endsWith('/me/pause')) {
+            const response = await route.fetch({headers});
+            await holdUpdate;
+            return route.fulfill({response});
+        }
+        return route.continue({headers});
     });
     page.on('response', r => {
         const resource = new URL(r.url()).pathname;
@@ -63,7 +82,7 @@ async function exercise(browser) {
     await page.waitForSelector('#subscriptionIntro[open]');
     await assertWidth(page,'intro');
     await capture(page,'intro');
-    const login = page.locator('.subscription-login-action');
+    const login = page.locator('#subscriptionIntro .subscription-login-action');
     await login.evaluate((item, value)=>item.href = value, site + '/?qa-return=1');
     loggedIn = true;
     await Promise.all([page.waitForURL('**/?qa-return=1'), login.click()]);
@@ -78,8 +97,13 @@ async function exercise(browser) {
     await page.click('.verification-notice summary');
     await page.fill('#email',email);
     await page.click('#requestEmailVerification');
-    await page.waitForFunction(()=>document.querySelector('#requestEmailVerification').textContent.includes('초 후'));
-    assert.equal(await page.isDisabled('#requestEmailVerification'),true);
+    if (process.argv.includes('--lost-reply')) {
+        await page.waitForFunction(()=>document.querySelector('#emailVerificationStatus').textContent.includes('유효한 인증'));
+        assert.equal(await page.isEnabled('#emailVerificationCode'),true);
+    } else {
+        await page.waitForFunction(()=>document.querySelector('#requestEmailVerification').textContent.includes('초 후'));
+        assert.equal(await page.isDisabled('#requestEmailVerification'),true);
+    }
     const code = (await readMail(0)).match(/>\s*(\d{6})\s*</)?.[1];
     assert.ok(code,'No six-digit code in the mock message');
     const privateDraft = await page.evaluate(() => {
@@ -116,6 +140,14 @@ async function exercise(browser) {
     await page.check('#eveningEnabled');
     await page.check('#smartAlertEnabled');
     await page.fill('#morningTime','07:25');
+    const original = await page.inputValue('#afternoonTime');
+    await page.fill('#afternoonTime','07:25');
+    await page.click('#submitButton');
+    await page.waitForSelector('#afternoonTime[aria-invalid="true"]');
+    assert.equal(await page.evaluate(()=>document.activeElement.id),'afternoonTime');
+    assert.equal(await visible('confirmSubscription'),false);
+    await page.fill('#afternoonTime',original);
+    assert.equal(await page.getAttribute('#afternoonTime','aria-invalid'),null);
     log('Confirmation, correction, one stored subscription and one welcome message');
     await page.click('#submitButton');
     await page.waitForSelector('#confirmSubscription[open]');
@@ -135,6 +167,18 @@ async function exercise(browser) {
     const normalize = value=>value.replace(/<[^>]+>/g,'').replace(/\s/g,'').replace(/&nbsp;/g,'');
     assert.ok(normalize(welcome).includes(normalize(preview.temp)), 'Preview and test mail temperatures differ');
     await checkPage(page,'manager');
+    assert.ok(welcome.includes('#forecast?location=') && welcome.includes('#manage-subscription'));
+    const sibling = await context.newPage();
+    await sibling.goto(site+'/#manage-subscription');
+    await sibling.waitForSelector('.manager-drawer[open] #managerControls');
+    await ready(sibling);
+    assert.ok((await sibling.textContent('#heroWeatherLocation')).includes('유성구'));
+    assert.ok(!await sibling.locator('#retrySubscription').isVisible());
+    await sibling.close();
+    await page.fill('#manageMorningTime',await page.inputValue('#manageAfternoonTime'));
+    await page.click('#saveNotifications');
+    await page.waitForSelector('#manageAfternoonTime[aria-invalid="true"]');
+    assert.equal(await page.evaluate(()=>document.activeElement.id),'manageAfternoonTime');
     await page.fill('#manageMorningTime','07:40');
     const [settings,overview] = await Promise.all([
         page.waitForResponse(r=>r.url().includes('/me/notifications') && r.request().method()==='PATCH'),
@@ -151,8 +195,20 @@ async function exercise(browser) {
     assert.ok(upcoming.includes('T'+(times.find(time=>time>now)||times[0])) && upcoming.endsWith('+09:00'));
     await page.waitForFunction(()=>document.querySelector('#managerResult').classList.contains('ok'));
     log('Pause, resume, change location, cancel and delete');
+    failRead = true;
+    let release;
+    holdUpdate = new Promise(resolve=>{release=resolve;});
     await page.click('#pauseSubscription');
+    await page.waitForSelector('#deletePersonalData:disabled');
+    assert.equal(await page.isDisabled('#saveNotifications'),true);
+    release();
+    holdUpdate = null;
     await page.waitForFunction(()=>document.querySelector('#managerSummary').textContent.includes('일시정지'));
+    await page.waitForSelector('#retrySubscription:enabled');
+    assert.match(await text('managerResult'),/일시정지.*다시 확인/);
+    failRead = false;
+    await page.click('#retrySubscription');
+    await page.waitForSelector('#managerControls[aria-busy="false"]');
     await page.click('#pauseSubscription');
     await page.waitForFunction(()=>document.querySelector('#managerSummary').textContent.includes('수신 중'));
     await page.click('.place-switcher summary');
@@ -168,6 +224,8 @@ async function exercise(browser) {
     assert.equal(await visible('pauseSubscription'),false);
     await page.click('#deletePersonalData');
     await page.waitForFunction(()=>document.querySelector('#managerSummary').textContent.includes('등록된 구독 없음'));
+    assert.equal(await page.inputValue('#email'),'');
+    assert.equal(await page.inputValue('#name'),'');
     assert.equal((await mailbox()).length,2);
     assert.ok(statuses.some(([p,s])=>p==='/api/users/me' && s===204));
     const own = await page.evaluate(async()=> (await fetch('/api/users/me',{cache:'no-store'})).status);

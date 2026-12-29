@@ -108,7 +108,7 @@ class MailServiceTest {
         String key = "20261023:EVENING:비·눈 대비";
         when(gate.claim(user, MailDispatchGate.Slot.alert(key))).thenReturn(true);
 
-        service.sendSmartAlertMail(user, new WeatherService.MailEdition(selected, snapshot), "18시 비·눈 대비", key);
+        service.sendSmartAlertMail(user, new WeatherService.MailEdition(selected, snapshot), "18시 비·눈 대비 · 19시 강풍", key);
 
         verifyNoInteractions(source);
         verify(gate).claim(user, MailDispatchGate.Slot.alert(key));
@@ -118,6 +118,8 @@ class MailServiceTest {
         assertThat(message.getSubject()).contains("18시 비·눈 대비");
         for (String type : List.of("text/plain", "text/html")) {
             String body = (String) findPart(message, type).getContent();
+            assertThat(body).contains("18시 비·눈 대비 · 19시 강풍", "#manage-subscription", "#forecast?location=",
+                    "nx=61", "ny=125", "date=20261023", "hour=18");
             assertThat(body.contains("흐림 · 눈") && body.contains("방수 겉옷")
                     && body.contains("강수 75%") && !body.contains("맑음")).as(type).isTrue();
         }
@@ -260,5 +262,31 @@ class MailServiceTest {
             }
         }
         return null;
+    }
+
+    @Test
+    void forecastLinkUsesOnlyTheDistrictAndGrid() {
+        var service = new MailService(null, null, null, null, null);
+        ReflectionTestUtils.setField(service, "appBaseUrl", "https://weather.coders.kr");
+        var user = User.builder().email("sender@example.test").locationName("내 집 · 대전 유성구 대학로 123")
+                .nx(67).ny(101).build();
+        String link = service.forecastUrl(user, WeatherDto.builder().date("20261230").time("0900").build());
+        assertThat(java.net.URLDecoder.decode(link, java.nio.charset.StandardCharsets.UTF_8))
+                .isEqualTo("https://weather.coders.kr#forecast?location=대전 유성구&nx=67&ny=101&date=20261230&hour=09");
+    }
+
+    @Test
+    void preparationFailureIsVisibleInDeliveryHistoryAndSendsNothing() {
+        var service = mock(WeatherService.class);
+        var sender = mock(MailService.class);
+        var history = mock(WeatherMailHistoryService.class);
+        var user = User.builder().email("owner@example.test").nx(60).ny(127).build();
+        var failure = new IllegalStateException("no forecast");
+        when(service.getDeliveryWeather(user, null)).thenThrow(failure);
+        var listener = new com.example.WebSideProject.event.SubscriptionWelcomeMailListener(service, sender, history);
+        listener.sendWelcomeWeatherMail(new com.example.WebSideProject.event.SubscriptionWelcomeMailRequested(user));
+        verify(history).recordPreparationFailure(org.mockito.ArgumentMatchers.eq(user), org.mockito.ArgumentMatchers.notNull(),
+                org.mockito.ArgumentMatchers.same(failure));
+        verifyNoInteractions(sender);
     }
 }

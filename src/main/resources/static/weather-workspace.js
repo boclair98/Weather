@@ -150,6 +150,22 @@
         return region.join(" ") || "공유 지역";
     }
 
+    // Do not expose a full street address just to disambiguate saved places.
+    function displayName(place, places) {
+        const peers = uniqueLocations(places.filter(p => p?.locationName === place.locationName), places.length);
+        if (peers.length < 2) return place.locationName;
+        const key = locationKey(place);
+        const prefix = (item, length) => shareRegion(item).split(/\s+/).slice(0, length).join(" ");
+        for (let length = 2; length <= 4; length++) {
+            const label = prefix(place, length);
+            if (label !== place.locationName && label !== "공유 지역" &&
+                    peers.every(item => locationKey(item) === key || prefix(item, length) !== label)) {
+                return place.locationName + " · " + label;
+            }
+        }
+        return place.locationName + " · " + (peers.findIndex(item => locationKey(item) === key) + 1) + "번";
+    }
+
     function shareDate(params, now) {
         if (params.has("date")) {
             const date = normalizeDate(params.get("date"));
@@ -202,7 +218,7 @@
     }
 
     var api = {
-        calendar, shareDate, shareRegion,
+        calendar, shareDate, shareRegion, displayName,
         normalizeDate: normalizeDate,
         normalizeLocation: normalizeLocation,
         locationKey: locationKey,

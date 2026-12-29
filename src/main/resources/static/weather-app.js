@@ -485,11 +485,17 @@
         return `${WeatherWorkspace.locationKey(location)}:${WeatherWorkspace.koreaDate(dayOffset)}`;
     }
 
+    function snapshotProfile() {
+        return [document.getElementById("temperatureSensitivity").value, document.getElementById("activityType").value].join("/");
+    }
+
     function saveWeatherSnapshot(location, dayOffset, forecast) {
+        if (forecast.morning?.fallbackData) return;
         try {
             const snapshots = JSON.parse(localStorage.getItem(snapshotKey) || "{}");
             snapshots[snapshotLocationKey(location, dayOffset)] = {
                 savedAt: new Date().toISOString(),
+                profile: snapshotProfile(),
                 location,
                 forecast
             };
@@ -504,7 +510,11 @@
         try {
             const snapshots = JSON.parse(localStorage.getItem(snapshotKey) || "{}");
             const snapshot = snapshots[snapshotLocationKey(location, dayOffset)];
-            return WeatherWorkspace.validSnapshot(snapshot, location, dayOffset) ? snapshot : null;
+            if (!WeatherWorkspace.validSnapshot(snapshot, location, dayOffset)) return null;
+            // A yesterday "tomorrow" summary has the wrong labels even on the right forecast date.
+            if (WeatherWorkspace.koreaDate(0, Date.parse(snapshot.savedAt)) !== localDateValue()) return null;
+            if (snapshot.profile !== snapshotProfile()) return null;
+            return snapshot;
         } catch (error) {
             return null;
         }
@@ -628,7 +638,10 @@
         if ((crossed || now - checked >= 120_000) && !requestControllers.has("warnings")) {
             loadWarnings(selectedLocation, weatherLoadVersion, true, true, true);
         }
-        if (now - (last.observationAt ?? last.at) >= 600_000 && !requestControllers.has("current")) {
+        const observationTime = last.observationAt ?? last.at;
+        const observationIssue = stamp => Math.floor((koreaDateTimeParts(new Date(stamp)).minutes - 10) / 60);
+        if ((now - observationTime >= 600_000 || observationIssue(observationTime) !== observationIssue(now))
+                && !requestControllers.has("current")) {
             last.observationAt = now;
             if (forecastDayOffset === 0) loadCurrentWeather(selectedLocation, {forceRefresh: true});
             if (subscriptionRecord) loadDeliveryOverview();
@@ -821,8 +834,10 @@
     });
     unitToggle.addEventListener("click", toggleTemperatureUnit);
     const displayOptions = document.querySelector(".weather-display-options");
-    document.addEventListener("click", (event) => {
-        if (displayOptions.open && !displayOptions.contains(event.target)) displayOptions.open = false;
+    document.addEventListener("focusin", event => {
+        for (const menu of document.querySelectorAll(".place-switcher[open], .weather-display-options[open]")) {
+            if (!menu.contains(event.target)) menu.open = false;
+        }
     });
     displayOptions.addEventListener("keydown", (event) => {
         if (event.key === "Escape" && displayOptions.open) {
@@ -1071,7 +1086,7 @@
 
     emailVerificationCodeInput.addEventListener("input", () => {
         emailVerificationCodeInput.value = emailVerificationCodeInput.value.replace(/[^0-9]/g, "").slice(0, 6);
-        const ready = emailVerificationCodeInput.value.length === 6;
+        const ready = !verificationRequestInFlight && emailVerificationCodeInput.value.length === 6;
         confirmEmailVerificationButton.disabled = !ready || Boolean(emailVerificationToken);
         emailVerificationCodeInput.classList.remove("has-error");
         emailVerificationCodeInput.setAttribute("aria-invalid", "false");
@@ -1096,14 +1111,18 @@
         if (!signedIn) return openSubscriptionPanel();
         const requestVersion = ++verificationVersion;
         verificationRequestInFlight = true;
+        window.clearTimeout(expiryTimer);
+        verificationExpiresAt = 0;
+        document.getElementById("emailVerificationCodeHint").textContent = "새 번호를 요청하고 있어요.";
         requestEmailVerificationButton.disabled = true;
         requestEmailVerificationButton.textContent = "인증번호 보내는 중";
         emailVerificationToken = "";
         emailVerificationTokenInput.value = "";
         verificationRequestedEmail = email;
         emailVerificationCodeInput.value = "";
-        emailVerificationCodeInput.disabled = false;
+        emailVerificationCodeInput.disabled = true;
         emailVerificationCodeInput.classList.remove("has-success", "has-error");
+        emailVerificationCodeInput.setAttribute("aria-invalid", "false");
         confirmEmailVerificationButton.disabled = true;
         confirmEmailVerificationButton.textContent = "번호 확인";
         emailVerificationCodePanel.hidden = false;
@@ -1122,6 +1141,7 @@
                 error.retryAfterSeconds = Number(response.headers.get("Retry-After") || 0);
                 throw error;
             }
+            emailVerificationCodeInput.disabled = false;
             setEmailVerificationState(data.message || "인증번호를 보냈어요. 메일에서 6자리 번호를 확인해주세요.", "pending");
             startVerificationResendCooldown(verificationResendCooldownSeconds);
             markVerificationExpiry(Date.parse(data.expiresAtKst) || Date.now() + 15 * 60_000);
@@ -1131,6 +1151,21 @@
             if (requestVersion !== verificationVersion) return;
             if (error?.status === 429 && Number.isFinite(error.retryAfterSeconds) && error.retryAfterSeconds > 0) {
                 startVerificationResendCooldown(Math.min(300, Math.max(1, error.retryAfterSeconds)));
+            }
+            if (!error.status || error.status === 429 || error.status >= 500) {
+                // A response can be lost after a new challenge has already been committed.
+                const pending = await accountFetch("/api/users/me/verification", {cache:"no-store"})
+                    .then(res => res.ok && res.status !== 204 ? res.json() : null).catch(() => null);
+                if (requestVersion !== verificationVersion) return;
+                const until = Date.parse(pending?.expiresAtKst);
+                if (pending?.email?.toLowerCase() === email && until > Date.now()) {
+                    emailVerificationCodeInput.disabled = false;
+                    setEmailVerificationState("유효한 인증 요청이 있어요. 가장 최근 메일의 번호를 입력해주세요.", "pending");
+                    markVerificationExpiry(until);
+                    saveSubscriptionDraft();
+                    emailVerificationCodeInput.focus();
+                    return;
+                }
             }
             verificationRequestedEmail = "";
             emailVerificationCodePanel.hidden = true;
@@ -1199,9 +1234,51 @@
     });
 
     let submissionInFlight = false;
+    let managing = false;
     const subscriptionSlots = [
         ["morning", "아침"], ["afternoon", "점심"], ["evening", "저녁"]
     ];
+    function markInvalid(input, messageId) {
+        if (!input) return;
+        const labels = new Set((input.getAttribute("aria-describedby") || "").split(/\s+/).filter(Boolean));
+        labels.add(messageId);
+        input.setAttribute("aria-invalid", "true");
+        input.setAttribute("aria-describedby", [...labels].join(" "));
+        input.dataset.errorMessageId = messageId;
+        input.focus();
+    }
+    function clearInvalid(input) {
+        const id = input?.dataset?.errorMessageId;
+        if (!id) return;
+        delete input.dataset.errorMessageId;
+        input.removeAttribute("aria-invalid");
+        const labels = (input.getAttribute("aria-describedby") || "").split(/\s+/).filter(name => name && name !== id);
+        if (labels.length) input.setAttribute("aria-describedby", labels.join(" "));
+        else input.removeAttribute("aria-describedby");
+    }
+    document.addEventListener("input", event => clearInvalid(event.target));
+
+    function validateDeliveryTimes(manage) {
+        const selected = new Map();
+        const report = (field, message) => {
+            if (!manage) document.querySelector(".subscription-options").open = true;
+            (manage ? showManagerResult : showSubscriptionResult)(message, false);
+            markInvalid(field, manage ? "managerResult" : subscriptionResult.id);
+            return false;
+        };
+        for (const [slot, label] of subscriptionSlots) {
+            const id = manage ? "manage" + slot[0].toUpperCase() + slot.slice(1) : slot;
+            if (!document.getElementById(id + (manage ? "" : "Enabled")).checked) continue;
+            const field = document.getElementById(id + "Time");
+            if (!field.value) return report(field, label + " 메일을 받을 시각을 입력해주세요.");
+            if (selected.has(field.value)) {
+                return report(field, selected.get(field.value) + "·" + label + " 메일 시각이 같아요. 다른 시각을 선택해주세요.");
+            }
+            selected.set(field.value, label);
+        }
+        return selected.size > 0 || report(document.getElementById(manage ? "manageMorning" : "morningEnabled"),
+            "정기 메일을 받을 시간을 하나 이상 선택해주세요.");
+    }
     function scheduleText() {
         const parts = subscriptionSlots.map(([slot, label]) => {
             if (!document.getElementById(slot + "Enabled").checked) return "";
@@ -1274,14 +1351,9 @@
         }
 
         if (submissionInFlight || subscriptionReviewDialog.open) return;
+        if (managing) return showSubscriptionResult("구독 설정을 확인한 뒤 다시 시도해주세요.", false);
         if (!signedIn) return openSubscriptionPanel();
-        const slots = subscriptionSlots.filter(([slot]) => document.getElementById(slot + "Enabled").checked);
-        if (!slots.length || slots.some(([slot]) => !document.getElementById(slot + "Time").value)) {
-            document.querySelector(".subscription-options").open = true;
-            showSubscriptionResult("정기 메일을 받을 시각을 하나 이상 지정해주세요.", false);
-            document.getElementById("morningEnabled").focus();
-            return;
-        }
+        if (!validateDeliveryTimes(false)) return;
         const nameInput = document.getElementById("name");
         const privacyConsent = document.getElementById("privacyConsent");
         if (!nameInput.value.trim()) {
@@ -1340,7 +1412,7 @@
         }
 
         if (!await confirmSubscription(payload)) return;
-        if (payload.email !== emailInput.value.trim().toLowerCase() || payload.locationName !== locationContext(selectedLocation)
+        if (managing || payload.email !== emailInput.value.trim().toLowerCase() || payload.locationName !== locationContext(selectedLocation)
                 || !emailVerificationToken) {
             showSubscriptionResult("입력 내용이 바뀌었어요. 구독 내용을 다시 확인하세요.", false);
             return;
@@ -1372,11 +1444,10 @@
             subscriptionSource = "direct";
             try { sessionStorage.removeItem(subscriptionDraftKey); } catch { /* Server success remains success. */ }
             if (managerControls) {
-                await loadCurrentSubscription();
+                await reflectSubscription(data, data.message || "구독이 저장됐어요.");
                 const manager = document.querySelector(".manager-drawer");
                 manager.open = true;
                 subscribeDrawer.open = false;
-                showManagerResult(data.message || "구독이 저장됐어요.", true);
                 manager.querySelector("summary").focus();
             }
         } catch (error) {
@@ -1637,6 +1708,7 @@
         const query = locationQuery.value.trim();
         if (!query) {
             showResult("동네나 역 이름을 입력해 주세요.", false);
+            markInvalid(locationQuery, "searchResult");
             return;
         }
         const searchVersion = ++locationSearchVersion;
@@ -1766,6 +1838,10 @@
 
     function clearSharedLocation() {
         const url = new URL(window.location.href);
+        if (url.hash.startsWith("#forecast?")) {
+            url.hash = "";
+            window.history.replaceState(window.history.state, "", url);
+        }
         if (url.searchParams.get("source") !== "share") return;
         for (const param of ["source","location","nx","ny","lat","lng","date","day","period"]) {
             url.searchParams.delete(param);
@@ -1919,6 +1995,7 @@
         if (!stored) showResult("저장한 장소를 삭제하지 못했어요. 브라우저 저장 공간을 확인해주세요.", false);
         updateFavoriteButton();
         renderFavoriteLocations();
+        if (locationSearchDialog.open) locationQuery.focus();
     }
 
     function selectStoredLocation(location, restore = false) {
@@ -1949,6 +2026,10 @@
         locationQuery.focus({preventScroll: true});
     }
 
+    function localPlaceName(place) {
+        return WeatherWorkspace.displayName(place, [place, ...readSavedLocations(), ...readFavoriteLocations()]);
+    }
+
     function renderFavoriteLocations() {
         renderPlaceShortcuts();
         favoriteLocations.innerHTML = "";
@@ -1967,13 +2048,13 @@
                 const button = document.createElement("button");
                 button.type = "button";
                 button.className = "favorite-location";
-                button.textContent = `★ ${location.locationName}`;
+                button.textContent = `★ ${localPlaceName(location)}`;
                 button.addEventListener("click", () => selectStoredLocation(location));
                 const remove = document.createElement("button");
                 remove.type = "button";
                 remove.className = "saved-location-remove";
-                remove.title = `${location.locationName} 저장 해제`;
-                remove.setAttribute("aria-label", `${location.locationName} 저장 해제`);
+                remove.title = `${localPlaceName(location)} 저장 해제`;
+                remove.setAttribute("aria-label", `${localPlaceName(location)} 저장 해제`);
                 remove.textContent = "×";
                 remove.addEventListener("click", () => removeSavedLocation(location));
                 wrapper.append(button, remove);
@@ -1991,14 +2072,14 @@
             const button = document.createElement("button");
             button.type = "button";
             button.className = "favorite-location";
-            button.textContent = location.locationName;
+            button.textContent = localPlaceName(location);
             button.addEventListener("click", () => selectStoredLocation(location));
             const wrapper = document.createElement("div");
             wrapper.className = "saved-location";
             const remove = document.createElement("button");
             remove.type = "button";
             remove.className = "saved-location-remove";
-            remove.setAttribute("aria-label", location.locationName + " 최근 기록 삭제");
+            remove.setAttribute("aria-label", localPlaceName(location) + " 최근 기록 삭제");
             remove.textContent = "×";
             remove.addEventListener("click", () => removeRecentLocation(location));
             wrapper.append(button, remove);
@@ -2049,7 +2130,7 @@
         places.forEach(location => {
                 const button = document.createElement("button");
                 button.type = "button";
-                button.textContent = location.locationName;
+                button.textContent = localPlaceName(location);
                 button.setAttribute("aria-pressed", String(WeatherWorkspace.locationKey(location) === WeatherWorkspace.locationKey(selectedLocation)));
                 button.addEventListener("click", () => { mobile.open = false; selectStoredLocation(location); });
                 menu.appendChild(button);
@@ -2132,7 +2213,7 @@
         return WeatherWorkspace.locationContext(location);
     }
 
-    function jumpToHour(hour) {
+    function jumpToHour(hour, openDetail = true) {
         const index = hourlyForecastHours.findIndex(point => point.time === hour.time);
         if (index < 0) return;
         if (!hourlyForecastExpanded && index >= initialHourlyForecastCount) {
@@ -2142,10 +2223,61 @@
         const button = hourlyTrack.querySelectorAll("button.hourly-item")[index];
         button?.scrollIntoView({inline: "center", block: "center"});
         button?.focus({preventScroll: true});
-        showHourlyDetail(hour);
+        if (openDetail) showHourlyDetail(hour);
     }
 
+    const recovery = document.getElementById("forecastRecovery");
+    const retryForecast = document.getElementById("retryForecast");
+    const recoveryMessage = document.getElementById("recoveryMessage");
+    function updateRecovery() {
+        // An individual source can fail independently. Collapse only a complete
+        // outage, after every applicable request has settled and no snapshot exists.
+        if (dailyLoading || hoursLoading || heroWeatherStatus.getAttribute("aria-busy") === "true") return;
+        const missingDay = !dailyForecast && !document.getElementById("dailyError").hidden;
+        const outage = missingDay && !currentObservation && !hourlyForecastHours.length && !hourlyError.hidden;
+        mainContent.classList.toggle("missing-daily", missingDay);
+        mainContent.classList.toggle("missing-forecast", outage);
+        document.getElementById("styleHint").textContent = missingDay
+            ? "일별 예보를 다시 확인하면 옷차림을 볼 수 있어요." : "위에서 시간대를 선택하면 바뀌어요.";
+        recovery.hidden = !outage;
+        if (outage) {
+            recoveryMessage.textContent = localDateValue(forecastDayOffset) + (forecastDayOffset === 0
+                ? " 관측과 예보를 확인할 수 없어요. 선택한 지역은 그대로예요."
+                : " 예보를 확인할 수 없어요. 선택한 지역과 날짜는 그대로예요.");
+        }
+    }
+
+    retryForecast.addEventListener("click", async () => {
+        if (!selectedLocation || retryForecast.disabled) return;
+        const version = weatherLoadVersion;
+        const location = selectedLocation;
+        const focused = document.activeElement === retryForecast;
+        retryForecast.disabled = true;
+        retryForecast.textContent = "확인 중";
+        recoveryMessage.textContent = "선택한 지역의 자료를 다시 확인하고 있어요.";
+        const work = [loadHourlyForecast(location, {forceRefresh:true, loadVersion:version}),
+            loadDailyForecast(location, {forceRefresh:true}, version)];
+        if (!forecastDayOffset) work.push(loadCurrentWeather(location, {forceRefresh:true}, version));
+        if (latestWarnings?.status === "UNAVAILABLE") work.push(loadWarnings(location, version, true, false));
+        try {
+            await Promise.allSettled(work);
+        } finally {
+            retryForecast.disabled = false;
+            retryForecast.textContent = "다시 확인";
+            if (version === weatherLoadVersion) {
+                updateRecovery();
+                if (focused && [retryForecast,document.body].includes(document.activeElement)) {
+                    if (recovery.hidden) {
+                        heroWeatherCard.tabIndex = -1;
+                        heroWeatherCard.focus({preventScroll:true});
+                    } else retryForecast.focus({preventScroll:true});
+                }
+            }
+        }
+    });
+
     function updateOverview() {
+        updateRecovery();
         WeatherOverview.renderNeeds({
             daily: dailyForecast, hours: hourlyForecastHours, startHour: firstExpectedHour(), current: currentObservation,
             date: localDateValue(forecastDayOffset), dayOffset: forecastDayOffset,
@@ -2202,24 +2334,40 @@
         updateOverview();
     }
 
-    document.getElementById("retryDaily").addEventListener("click", () => loadDailyForecast(selectedLocation, {forceRefresh: true}, weatherLoadVersion));
-    document.getElementById("retryAir").addEventListener("click", async event => {
-        const button = event.currentTarget;
-        button.disabled = true;
-        button.textContent = "공기질 확인 중";
-        try {
-            await loadDailyForecast(selectedLocation, {forceRefresh: true}, weatherLoadVersion);
-        } finally {
-            button.disabled = false;
-            button.textContent = "공기질 다시 확인";
-        }
-    });
-    document.getElementById("retryCurrent").addEventListener("click", () => loadCurrentWeather(selectedLocation, {forceRefresh: true}));
-    document.getElementById("retryHourly").addEventListener("click", () => loadHourlyForecast(selectedLocation, {forceRefresh: true}));
+    function retrySource(id, target, request) {
+        const button = document.getElementById(id);
+        button.addEventListener("click", async () => {
+            const version = weatherLoadVersion;
+            const focused = document.activeElement === button;
+            button.disabled = true;
+            const label = button.textContent;
+            button.textContent = "확인 중";
+            try {
+                await request(selectedLocation, {forceRefresh:true, loadVersion:version}, version);
+            } finally {
+                button.disabled = false;
+                button.textContent = label;
+                if (focused && version === weatherLoadVersion && [button, document.body].includes(document.activeElement)) {
+                    const result = button.hidden ? document.getElementById(target) : button;
+                    if (result !== button) result.tabIndex = -1;
+                    result.focus({preventScroll:true});
+                    result.scrollIntoView({block:"nearest"});
+                }
+            }
+        });
+    }
+    retrySource("retryDaily", "heroWeatherLocation", loadDailyForecast);
+    retrySource("retryAir", "airOverviewHeading", loadDailyForecast);
+    retrySource("retryCurrent", "heroWeatherTemperature", loadCurrentWeather);
+    retrySource("retryHourly", "hourlyWeather", loadHourlyForecast);
 
     async function loadWeatherPreview(location, options = {}) {
         lastForecastRequest = {at: Date.now(), startHour: firstExpectedHour()};
         mainContent.classList.add("has-weather-location");
+        mainContent.classList.remove("missing-forecast", "missing-daily");
+        recovery.hidden = true;
+        document.getElementById("styleHint").textContent = "위에서 시간대를 선택하면 바뀌어요.";
+        document.getElementById("scorePeriod").textContent = "외출 참고 점수";
         locationSearchDialog.removeAttribute("data-inline");
         if (locationSearchDialog.open) locationSearchDialog.close("selected");
         const loadVersion = ++weatherLoadVersion;
@@ -2235,7 +2383,7 @@
         hourlyProvenance = null;
         dailyLoading = hoursLoading = true;
         document.getElementById("subscriptionPlace").textContent = "수신 지역 · " + locationContext(location);
-        document.getElementById("mailRegionTitle").textContent = location.locationName + " 날씨 메일";
+        document.getElementById("mailRegionTitle").textContent = localPlaceName(location) + " 날씨 메일";
         for (const id of ["retryCurrent","retryHourly","retryDaily","retryAir"]) document.getElementById(id).hidden = true;
         ["daily", "current", "hourly", "planner", "decision", "warnings", "mail-preview"].forEach((key) => requestControllers.get(key)?.abort());
         weatherPlannerData = null;
@@ -2267,7 +2415,7 @@
         });
         heroWeatherCard.dataset.state = "loading";
         heroWeatherCard.hidden = false;
-        heroWeatherLocation.textContent = location.locationName || "선택한 위치";
+        heroWeatherLocation.textContent = localPlaceName(location) || "선택한 위치";
         heroWeatherStatus.textContent = forecastDayOffset === 0 ? "오늘 날씨" : `${forecastDayOffset === 1 ? "내일" : "모레"} 예보`;
         heroWeatherTemperature.textContent = "···";
         heroWeatherCondition.textContent = "날씨를 불러오는 중이에요";
@@ -2355,6 +2503,7 @@
         const isCurrentLoad = () => requestVersion === loadDailyForecast.sequence && loadVersion === weatherLoadVersion
             && selectedLocation === location && forecastDayOffset === dayOffset;
         document.getElementById("retryDaily").hidden = true;
+        weatherPreview.setAttribute("aria-busy", "true");
         dailyLoading = true;
 
         try {
@@ -2403,6 +2552,7 @@
             const cached = readWeatherSnapshot(location, dayOffset);
             if (cached?.forecast) {
                 dailyForecast = cached.forecast;
+                document.getElementById("dailyError").hidden = true;
                 usingSnapshot = true;
                 updateDataFreshness(dailyForecast.morning?.dataFetchedAt, true);
                 renderDailyInsight();
@@ -2411,6 +2561,20 @@
                 weatherPreviewMain.textContent = "저장된 예보로 확인 중";
                 weatherDetail.textContent = "네트워크가 회복되면 새로고침 버튼으로 최신 예보를 다시 확인할 수 있어요.";
             } else {
+                dailyForecast = null;
+                usingSnapshot = false;
+                dailyInsight.hidden = true;
+                dailyPeriods.hidden = true;
+                dailyPeriodsHeadingWrap.hidden = true;
+                goOutWindow.hidden = true;
+                document.getElementById("retryAir").hidden = true;
+                document.getElementById("scorePeriod").textContent = "외출 점수 미제공";
+                styleHeadline.textContent = "옷차림을 판단할 예보가 부족해요.";
+                styleSummary.textContent = "";
+                weatherDecisionHeadline.textContent = "외출 판단을 보류해요.";
+                weatherDecisionDetail.textContent = "";
+                uvDisplay.textContent = pollenDisplay.textContent = safetySummary.textContent = "자료 미확인";
+                uvAdvice.textContent = pollenAdvice.textContent = "";
                 weatherPreviewMain.textContent = "일별 예보를 불러오지 못했어요";
                 const message = getNetworkError(error, "날씨 정보를 불러오지 못했어요. 잠시 후 다시 시도해주세요.");
                 weatherDetail.textContent = message;
@@ -2475,8 +2639,8 @@
             });
             if (!isCurrentLoad()) return;
             const age = Date.now() - Date.parse(observation.observedAt);
-            // Before hh:40 the server can only request the previous hour. Older values are historical.
-            const delayed = !Number.isFinite(age) || age < 0 || age >= 100 * 60_000;
+            // KMA publishes the latest full hour from hh:10.
+            const delayed = !Number.isFinite(age) || age < 0 || age >= 70 * 60_000;
             currentObservation = delayed ? {...observation, fallback: true} : observation;
             document.getElementById("retryCurrent").hidden = !currentObservation.fallback;
             updateOverview();
@@ -2493,6 +2657,7 @@
             if (isCurrentLoad()) {
                 heroWeatherStatus.setAttribute("aria-busy", "false");
                 pending.hidden = true;
+                updateRecovery();
             }
         }
     }
@@ -2523,7 +2688,7 @@
 
     function observationPrecipitationLabel(observation) {
         const amount = WeatherLetter.number(observation.oneHourPrecipitation);
-        const kind = ["비", "눈", "비 또는 눈"].includes(observation.precipitationType) ? observation.precipitationType : "강수";
+        const kind = ["비", "눈", "비 또는 눈", "빗방울", "빗방울·눈날림", "눈날림", "소나기"].includes(observation.precipitationType) ? observation.precipitationType : "강수";
         if (amount === null || amount < 0) {
             return kind === "강수" ? "1시간 강수량 정보 없음" : `${kind} 관측 · 강수량 정보 없음`;
         }
@@ -2557,6 +2722,11 @@
             if (data.forecastDate && WeatherWorkspace.normalizeDate(data.forecastDate) !== localDateValue(dayOffset)) throw new Error("예보 날짜가 달라요.");
             hourlyProvenance = data.provenance;
             renderHourlyForecast(data);
+            if (options.mailHour && document.activeElement === document.body && window.scrollY < 10) {
+                const point = hourlyForecastHours.find(hour => hour.time === options.mailHour + ":00");
+                if (point) jumpToHour(point, false);
+                else showResult("메일의 해당 시각 예보가 없어 현재 확인 가능한 예보를 보여드려요.", true);
+            }
             document.getElementById("retryHourly").hidden = !data.provenance?.fallback;
         } catch (error) {
             if (error.name === "AbortError" || !isCurrentLoad()) return;
@@ -2818,7 +2988,7 @@
             .filter(Boolean).join(" ");
         const precipitation = String(source?.precipitation || "");
         if (/눈|진눈깨비|snow/i.test(`${condition} ${precipitation}`)) return "snow";
-        if (/비|소나기|rain/i.test(`${condition} ${precipitation}`)) return "rain";
+        if (/비|빗방울|소나기|rain/i.test(`${condition} ${precipitation}`)) return "rain";
         if (/구름많|구름 조금|partly/i.test(condition)) return "partly-cloudy";
         if (/흐림|cloud|구름/i.test(condition)) return "cloudy";
         if (/맑|clear|sun/i.test(condition)) return "sunny";
@@ -3001,6 +3171,7 @@
         plannerFreshness.textContent = "신선도 확인 중";
         plannerDays.innerHTML = "";
         plannerError.hidden = true;
+        document.getElementById("retryPlanner").hidden = true;
         addPlannerCalendar.disabled = true;
         try {
             const params = new URLSearchParams({
@@ -3027,16 +3198,33 @@
             plannerError.textContent = getNetworkError(error, "플래너를 계산하지 못했어요. 잠시 후 다시 시도해주세요.");
             plannerError.hidden = false;
             plannerHeadline.textContent = "3일 비교를 잠시 사용할 수 없어요.";
-            plannerRecommendation.textContent = "재시도 필요";
+            plannerRecommendation.textContent = "추천 보류";
+            plannerPacking.textContent = "예보 미확인";
+            plannerQuality.textContent = "자료 미확인";
+            plannerFreshness.textContent = "";
+            document.getElementById("retryPlanner").hidden = false;
         } finally {
             if (isCurrentLoad()) weatherPlanner.setAttribute("aria-busy", "false");
         }
     }
 
+    document.getElementById("retryPlanner").addEventListener("click", async () => {
+        if (!selectedLocation) return;
+        const version = weatherLoadVersion;
+        await loadWeatherPlanner(selectedLocation, {forceRefresh:true, loadVersion:version});
+        if (version !== weatherLoadVersion || weatherPlanner.hidden) return;
+        if (document.activeElement === document.body) {
+            plannerHeadline.tabIndex = -1;
+            plannerHeadline.focus();
+        }
+    });
+
     function renderWeatherPlanner(planner) {
         plannerHeadline.textContent = planner.headline;
-        const hasRecommendation = (planner.days || []).some((day) => Number(day.bestPeriodScore) >= 0 && day.bestPeriod !== "UNAVAILABLE");
-        plannerRecommendation.textContent = hasRecommendation ? `${planner.recommendedDayLabel} ${planner.recommendedPeriodLabel} 참고` : "비교할 자료가 부족해요";
+        const hasRecommendation = (planner.days || []).some(day =>
+            Number.isFinite(day.bestPeriodScore) && day.bestPeriodScore >= 0 && ["MORNING","AFTERNOON","EVENING"].includes(day.bestPeriod));
+        plannerRecommendation.textContent = hasRecommendation ? `${planner.recommendedDayLabel} ${planner.recommendedPeriodLabel} 참고` : (planner.days || []).some(day => Number.isFinite(day.averageScore) && day.averageScore >= 0)
+            ? "추천 시간 없음" : "비교 자료 부족";
         plannerPacking.textContent = (planner.packingChecklist || []).join(" · ");
         plannerDays.innerHTML = "";
         const provenance = planner.provenance || {};
@@ -3075,8 +3263,10 @@
     async function loadWeatherDecision() {
         invalidateDecision();
         if (!decisionDate.value || !decisionTime.value || !decisionDate.checkValidity() || !decisionTime.checkValidity()) {
-            decisionError.textContent = "오늘부터 모레 사이의 날짜와 출발 시각을 확인하세요.";
+            const invalidDate = !decisionDate.value || !decisionDate.checkValidity();
+            decisionError.textContent = invalidDate ? "오늘부터 모레 사이의 날짜를 선택해주세요." : "희망 출발 시각을 입력해주세요.";
             decisionError.hidden = false;
+            markInvalid(invalidDate ? decisionDate : decisionTime, "decisionError");
             return;
         }
         if (!selectedLocation) {
@@ -3380,8 +3570,9 @@
     }
 
     function restoreSharedWeather() {
-        const params = new URLSearchParams(window.location.search);
-        if (params.get("source") !== "share") return;
+        const mail = window.location.hash.startsWith("#forecast?");
+        const params = new URLSearchParams(mail ? window.location.hash.slice("#forecast?".length) : window.location.search);
+        if (!mail && params.get("source") !== "share") return;
         const nx = Number(params.get("nx"));
         const ny = Number(params.get("ny"));
         const latitude = params.has("lat") ? Number(params.get("lat")) : null;
@@ -3393,7 +3584,9 @@
 
         const shared = WeatherWorkspace.shareDate(params);
         forecastDayOffset = shared.offset;
-        const requestedPeriod = shared.expired ? null : params.get("period");
+        const mailHour = mail && !shared.expired && /^(?:[01]\d|2[0-3])$/.test(params.get("hour")) ? params.get("hour") : null;
+        const requestedPeriod = mailHour ? (Number(mailHour) < 11 ? "MORNING" : Number(mailHour) < 17 ? "AFTERNOON" : "EVENING")
+            : shared.expired ? null : params.get("period");
         previewPeriod = ["MORNING", "AFTERNOON", "EVENING"].includes(requestedPeriod)
             ? requestedPeriod : WeatherLetter.defaultPeriod(forecastDayOffset);
         selectedLocation = {
@@ -3406,7 +3599,7 @@
         };
         locationQuery.value = locationName;
         syncLocationSearchControls();
-        locationMeta.textContent = `공유받은 위치: ${locationName}`;
+        locationMeta.textContent = (mail ? "메일 수신 지역 · " : "공유받은 위치 · ") + locationName;
         document.querySelectorAll(".day-tab").forEach((tab) => {
             const selected = Number(tab.dataset.dayOffset) === forecastDayOffset;
             tab.classList.toggle("selected", selected);
@@ -3417,8 +3610,34 @@
             tab.classList.toggle("selected", selected);
             tab.setAttribute("aria-pressed", String(selected));
         });
-        loadWeatherPreview(selectedLocation);
-        if (shared.expired) showResult("공유받은 날짜가 예보 범위를 벗어나 오늘 날씨를 보여드려요.", true);
+        loadWeatherPreview(selectedLocation, {mailHour});
+        if (shared.expired) showResult((mail ? "메일의 날짜" : "공유받은 날짜") + "가 예보 범위를 벗어나 오늘 날씨를 보여드려요.", true);
+    }
+
+    function restoreManagementLink() {
+        const key = "weather.manage.return";
+        const requested = window.location.hash === "#manage-subscription";
+        let pending = false;
+        try {
+            const time = Number(sessionStorage.getItem(key));
+            pending = time > 0 && Date.now() >= time && Date.now() - time < 30 * 60_000;
+            if (signedIn || requested) sessionStorage.removeItem(key);
+        } catch { /* Direct links work even when storage is blocked. */ }
+        if (!requested && !(pending && signedIn && !selectedLocation)) return false;
+        if (requested) window.history.replaceState(window.history.state, "", location.pathname + location.search);
+        if (signedIn) {
+            const manager = document.querySelector(".manager-drawer");
+            manager.open = true;
+            manager.querySelector("summary").focus();
+            manager.scrollIntoView({block:"start", behavior:"instant"});
+        } else {
+            const loginDialog = document.getElementById("manageLogin");
+            document.getElementById("manageLoginAction").addEventListener("click", () => {
+                try { sessionStorage.setItem(key, String(Date.now())); } catch { /* Storage may be blocked. */ }
+            });
+            loginDialog.showModal();
+        }
+        return true;
     }
 
     function renderWeatherPreview(location, weather) {
@@ -3428,7 +3647,7 @@
         heroWeatherCard.dataset.weather = theme;
         heroWeatherCard.hidden = false;
         if (forecastDayOffset !== 0 || !currentObservation) {
-            heroWeatherLocation.textContent = location.locationName || "선택한 위치";
+            heroWeatherLocation.textContent = localPlaceName(location) || "선택한 위치";
             setHeroTemperature(weather.tmp);
             document.querySelector(".weather-now-metrics").setAttribute("aria-label", "예보 지표");
             const condition = WeatherLetter.condition(weather);
@@ -3611,8 +3830,14 @@
         const targetDate = input("routeDate").value, departureTime = input("routeTime").value;
         if (!originQuery || !destinationQuery || !targetDate || !departureTime
                 || !input("routeDuration").checkValidity() || !input("routeDate").checkValidity()) {
-            errorBox.textContent = "출발지·목적지와 출발일, 시각을 확인해주세요. 이동 시간은 1~1440분이에요.";
+            const [field, message] = !originQuery ? [routeOrigin, "출발지를 입력해주세요."]
+                : !destinationQuery ? [routeDestination, "목적지를 입력해주세요."]
+                : !targetDate || !input("routeDate").checkValidity() ? [input("routeDate"), "오늘부터 모레 사이의 출발일을 선택해주세요."]
+                : !departureTime ? [input("routeTime"), "출발 시각을 입력해주세요."]
+                : [input("routeDuration"), "이동 시간은 1~1440분으로 입력해주세요."];
+            errorBox.textContent = message;
             errorBox.hidden = false;
+            markInvalid(field, "routeError");
             return;
         }
         loadRouteBriefingButton.disabled = true;
@@ -3658,14 +3883,30 @@
 
     if (managerControls) {
         loadCurrentSubscription();
-        document.getElementById("pauseSubscription").addEventListener("click", togglePause);
-        document.getElementById("updateLocation").addEventListener("click", changeDeliveryLocation);
-        saveNotifications.addEventListener("click", updateNotifications);
-        saveSmartAlerts.addEventListener("click", updateSmartAlerts);
-        cancelSubscription.addEventListener("click", cancelCurrentSubscription);
-        deletePersonalData.addEventListener("click", deleteCurrentUserData);
-        document.getElementById("retrySubscription").addEventListener("click", loadCurrentSubscription);
-        document.getElementById("deleteVerification").addEventListener("click", () => removeVerificationRecord());
+        const actions = [
+            [document.getElementById("pauseSubscription"), togglePause],
+            [document.getElementById("updateLocation"), changeDeliveryLocation],
+            [saveNotifications, updateNotifications], [saveSmartAlerts, updateSmartAlerts],
+            [cancelSubscription, cancelCurrentSubscription], [deletePersonalData, deleteCurrentUserData],
+            [document.getElementById("retrySubscription"), loadCurrentSubscription],
+            [document.getElementById("deleteVerification"), removeVerificationRecord]
+        ];
+        // Do not let a late PATCH repopulate a cleared account after DELETE.
+        for (const [button, action] of actions) {
+            button.addEventListener("click", async () => {
+                if (managing || submissionInFlight) return;
+                managing = true;
+                managerControls.setAttribute("aria-busy", "true");
+                for (const [control] of actions) control.disabled = true;
+                try {
+                    await action();
+                } finally {
+                    managing = false;
+                    for (const [control] of actions) control.disabled = false;
+                    managerControls.setAttribute("aria-busy", "false");
+                }
+            });
+        }
     }
 
     async function changeDeliveryLocation() {
@@ -3684,8 +3925,7 @@
             });
             const result = await response.json();
             if (!response.ok) throw new Error(getApiError(result, "수신 지역을 바꾸지 못했어요."));
-            await loadCurrentSubscription();
-            showManagerResult("수신 지역 변경 완료 · " + result.locationName, true);
+            await reflectSubscription(result, "수신 지역 변경 완료 · " + result.locationName);
         } catch (error) {
             showManagerResult(getNetworkError(error, "수신 지역 변경을 다시 시도해주세요."), false);
         } finally {button.disabled = false;}
@@ -3700,14 +3940,57 @@
             const response = await accountFetch("/api/users/me/pause?paused=" + pause, {method:"PATCH"});
             const result = await response.json();
             if (!response.ok) throw new Error(getApiError(result,"구독 상태를 바꾸지 못했어요."));
-            await loadCurrentSubscription();
-            showManagerResult(result.message, true);
+            await reflectSubscription(result, result.message);
         } catch (error) {
             showManagerResult(getNetworkError(error, "구독 상태 변경을 다시 시도해주세요."), false);
         } finally {button.disabled = false;}
     }
 
-    async function loadCurrentSubscription() {
+    function renderSubscription(data) {
+        subscriptionRecord = data;
+        document.getElementById("deleteVerification").hidden = true;
+        const state = data.paused ? "일시정지" : data.subscribed ? "수신 중" : "해지됨";
+        const stopped = !data.paused && !data.subscribed;
+        managerSummary.textContent = [state, data.email, data.locationName].join(" · ");
+        if (!emailInput.value) emailInput.value = data.email || "";
+        if (!document.getElementById("name").value) document.getElementById("name").value = data.name || "";
+        for (const id of ["saveNotifications","saveSmartAlerts","cancelSubscription","updateLocation","pauseSubscription"]) {
+            document.getElementById(id).hidden = stopped;
+        }
+        document.getElementById("pauseSubscription").textContent = data.paused ? "수신 재개" : "일시정지";
+        document.getElementById("startMail").textContent = stopped ? "다시 구독" : "내 구독";
+        document.getElementById("openSubscribeNav").textContent = stopped ? "이메일로 받기" : "내 구독";
+        if (!stopped) subscribeDrawer.open = false;
+        document.getElementById("manageMorning").checked = data.morningEnabled;
+        document.getElementById("manageAfternoon").checked = data.afternoonEnabled;
+        document.getElementById("manageEvening").checked = data.eveningEnabled;
+        document.getElementById("manageMorningTime").value = normalizeTimeInput(data.morningTime, "06:30");
+        document.getElementById("manageAfternoonTime").value = normalizeTimeInput(data.afternoonTime, "11:30");
+        document.getElementById("manageEveningTime").value = normalizeTimeInput(data.eveningTime, "18:30");
+        document.getElementById("manageSmartAlert").checked = data.smartAlertEnabled;
+        document.getElementById("manageRainAlert").checked = data.rainAlertEnabled;
+        document.getElementById("manageTemperatureAlert").checked = data.temperatureAlertEnabled;
+        document.getElementById("manageAirQualityAlert").checked = data.airQualityAlertEnabled;
+        document.getElementById("manageWindAlert").checked = data.windAlertEnabled;
+        managerControls.dataset.status = stopped ? "stopped" : "active";
+        managerControls.hidden = false;
+        currentSubscriptionActive = !stopped;
+    }
+
+    async function reflectSubscription(result, message) {
+        // The mutation is committed even when the following owner lookup fails.
+        renderSubscription(result);
+        document.getElementById("nextDeliveryAt").textContent = result.subscribed ? "발송 현황 확인 중" : "예약된 메일이 없어요";
+        document.getElementById("recentDeliveryAttempts").replaceChildren();
+        await loadCurrentSubscription(message);
+    }
+
+    async function loadCurrentSubscription(confirmation = "") {
+        if (typeof confirmation !== "string") {
+            confirmation = "";
+            managerResult.textContent = "";
+            managerResult.className = "result";
+        }
         const version = ++subscriptionLoadVersion;
         deliveryLoadVersion++;
         document.getElementById("retrySubscription").hidden = true;
@@ -3725,38 +4008,10 @@
             const data = await response.json();
             if (!response.ok) throw new Error(getApiError(data, "구독 정보를 불러오지 못했습니다."));
             if (version !== subscriptionLoadVersion) return;
-            subscriptionRecord = data;
-            document.getElementById("deleteVerification").hidden = true;
-            deletePersonalData.disabled = false;
-            const state = data.paused ? "일시정지" : data.subscribed ? "수신 중" : "해지됨";
-            const stopped = !data.paused && !data.subscribed;
-            managerSummary.textContent = [state, data.email, data.locationName].join(" · ");
-            if (!emailInput.value) emailInput.value = data.email || "";
-            if (!document.getElementById("name").value) document.getElementById("name").value = data.name || "";
-            for (const id of ["saveNotifications","saveSmartAlerts","cancelSubscription","updateLocation","pauseSubscription"]) {
-                document.getElementById(id).hidden = stopped;
-            }
-            document.getElementById("pauseSubscription").textContent = data.paused ? "수신 재개" : "일시정지";
-            document.getElementById("startMail").textContent = stopped ? "다시 구독" : "내 구독";
-            document.getElementById("openSubscribeNav").textContent = stopped ? "이메일로 받기" : "내 구독";
-            if (!stopped) subscribeDrawer.open = false;
-            cancelSubscription.disabled = false;
-            document.getElementById("manageMorning").checked = data.morningEnabled;
-            document.getElementById("manageAfternoon").checked = data.afternoonEnabled;
-            document.getElementById("manageEvening").checked = data.eveningEnabled;
-            document.getElementById("manageMorningTime").value = normalizeTimeInput(data.morningTime, "06:30");
-            document.getElementById("manageAfternoonTime").value = normalizeTimeInput(data.afternoonTime, "11:30");
-            document.getElementById("manageEveningTime").value = normalizeTimeInput(data.eveningTime, "18:30");
-            document.getElementById("manageSmartAlert").checked = data.smartAlertEnabled;
-            document.getElementById("manageRainAlert").checked = data.rainAlertEnabled;
-            document.getElementById("manageTemperatureAlert").checked = data.temperatureAlertEnabled;
-            document.getElementById("manageAirQualityAlert").checked = data.airQualityAlertEnabled;
-            document.getElementById("manageWindAlert").checked = data.windAlertEnabled;
-            managerControls.dataset.status = stopped ? "stopped" : "active";
-            managerControls.hidden = false;
-            currentSubscriptionActive = !stopped;
+            renderSubscription(data);
             loadDeliveryOverview();
-            if (!selectedLocation && data.nx && data.ny && !stopped) {
+            if (confirmation) showManagerResult(confirmation, true);
+            if (!selectedLocation && data.nx && data.ny && (data.subscribed || data.paused)) {
                 document.getElementById("temperatureSensitivity").value = data.temperatureSensitivity || "NONE";
                 document.getElementById("activityType").value = data.activityType || "DAILY";
                 selectedLocation = {
@@ -3774,7 +4029,12 @@
         } catch (error) {
             if (version !== subscriptionLoadVersion) return;
             document.getElementById("retrySubscription").hidden = false;
-            showManagerResult(getNetworkError(error, "구독 정보를 불러오지 못했어요. 로그인 상태를 확인해주세요."), false);
+            if (subscriptionRecord) {
+                document.getElementById("nextDeliveryAt").textContent = "발송 현황을 다시 확인해주세요.";
+            }
+            showManagerResult(confirmation
+                ? confirmation + " 최신 발송 현황을 불러오지 못했어요. 구독 정보를 다시 확인해주세요."
+                : getNetworkError(error, "구독 정보를 불러오지 못했어요. 로그인 상태를 확인해주세요."), false);
         }
     }
 
@@ -3816,6 +4076,7 @@
     }
 
     async function updateNotifications() {
+        if (!validateDeliveryTimes(true)) return;
         saveNotifications.disabled = true;
         try {
             const response = await accountFetch("/api/users/me/notifications", {
@@ -3832,6 +4093,7 @@
             });
             const data = await response.json();
             if (!response.ok) throw new Error(getApiError(data, "알림 시간을 저장하지 못했습니다."));
+            subscriptionRecord = data;
             document.getElementById("manageMorning").checked = data.morningEnabled;
             document.getElementById("manageAfternoon").checked = data.afternoonEnabled;
             document.getElementById("manageEvening").checked = data.eveningEnabled;
@@ -3856,8 +4118,7 @@
             const response = await accountFetch("/api/users/me/subscription", {method: "DELETE"});
             const data = await response.json();
             if (!response.ok) throw new Error(getApiError(data, "구독을 해지하지 못했습니다."));
-            await loadCurrentSubscription();
-            showManagerResult("정기 메일과 위험 알림을 해지했어요. 저장 정보는 아래에서 삭제할 수 있어요.", true);
+            await reflectSubscription(data, "정기 메일과 위험 알림을 해지했어요. 저장 정보는 아래에서 삭제할 수 있어요.");
         } catch (error) {
             showManagerResult(getNetworkError(error, "구독을 해지하지 못했어요. 잠시 후 다시 시도해주세요."), false);
             cancelSubscription.disabled = false;
@@ -3946,20 +4207,16 @@
         const settings = document.querySelector(".weather-display-options");
         if (settings.open && !settings.contains(event.target)) settings.open = false;
     });
-    document.querySelector(".weather-display-options").addEventListener("keydown", event => {
-        if (event.key === "Escape" && event.currentTarget.open) {
-            event.currentTarget.open = false;
-            event.currentTarget.querySelector("summary").focus();
-            event.stopPropagation();
-        }
-    });
+
     const hourDetailDialog = document.getElementById("hourDetailDialog");
     document.getElementById("closeHourDetail").addEventListener("click", () => hourDetailDialog.close());
     hourDetailDialog.addEventListener("click", event => { if (event.target === hourDetailDialog) hourDetailDialog.close(); });
     renderFavoriteLocations();
     restoreSharedWeather();
-    if (!selectedLocation) restoreSubscriptionDraft();
-    restoreLastLocation();
+    if (!restoreManagementLink()) {
+        if (!selectedLocation) restoreSubscriptionDraft();
+        restoreLastLocation();
+    }
     scheduleText();
     renderPlaceShortcuts();
     if ("serviceWorker" in navigator) {

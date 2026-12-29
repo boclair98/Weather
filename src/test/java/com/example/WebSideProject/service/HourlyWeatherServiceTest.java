@@ -247,4 +247,48 @@ class HourlyWeatherServiceTest {
             return (T) KmaForecastFixture.forRequest(url, response);
         }
     }
+
+    @Test
+    void validTomorrowCannotPoisonTodaysFallbackOrPreventRecovery() {
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var rest = new RestTemplate() {
+            @Override
+            public <T> T getForObject(URI url, Class<T> responseType) {
+                int attempt = calls.incrementAndGet();
+                JSONArray hours = new JSONArray();
+                if (attempt == 2) {
+                    addHour(hours, "20261230", "0900", "-999", "-999", "-999", "-999", "-999", "-999");
+                } else {
+                    addHour(hours, "20261230", "0900", attempt == 1 ? "4" : "6", "10", "0", "30", "2", "1");
+                }
+                addHour(hours, "20261231", "0900", "7", "20", "0", "44", "1", "3");
+                return responseType.cast(KmaForecastFixture.forRequest(url, response(hours)));
+            }
+        };
+        var service = new WeatherService(rest, mock(WeatherSafetyService.class),
+                new ExternalApiGuard(new SimpleMeterRegistry(), Runnable::run, java.time.Duration.ofSeconds(1)),
+                TestProviderReads.direct());
+        ReflectionTestUtils.setField(service, "apiKey", "fixture");
+        ReflectionTestUtils.setField(service, "baseUrl", "https://weather.example.test");
+        var at0508 = java.time.Clock.fixed(java.time.Instant.parse("2026-12-29T20:08:00Z"), java.time.ZoneOffset.UTC);
+        ReflectionTestUtils.setField(service, "clock", at0508);
+        assertThat(service.getHourlyWeather(60, 127, "서울", 0).minimumTemperature()).isEqualTo(4);
+        ReflectionTestUtils.setField(service, "clock", java.time.Clock.offset(at0508, java.time.Duration.ofMinutes(4)));
+        assertThat(service.getHourlyWeather(60, 127, "서울", 1).minimumTemperature()).isEqualTo(7);
+        var stale = service.getHourlyWeather(60, 127, "서울", 0);
+        assertThat(stale.provenance().fallback()).isTrue();
+        assertThat(stale.minimumTemperature()).isEqualTo(4);
+        assertThat(service.getHourlyWeather(60, 127, "서울", 0).minimumTemperature()).isEqualTo(6);
+        assertThat(calls.get()).isEqualTo(3);
+    }
+
+    @Test
+    void positiveMissingWindCodeDoesNotCountAsAReading() {
+        JSONArray items = new JSONArray();
+        String date = LocalDate.now(java.time.ZoneId.of("Asia/Seoul")).format(DateTimeFormatter.BASIC_ISO_DATE);
+        addHour(items, date, "0900", "3", "0", "0", "65", "999", "1");
+        var hourly = service(response(items)).getHourlyWeather(60,127,"서울",0);
+        assertThat(hourly.hours().get(0).windSpeed()).isNull();
+        assertThat(hourly.provenance().completenessPercent()).isEqualTo(83);
+    }
 }
